@@ -1,0 +1,7 @@
+{
+  "name": "qcmqrcode-tests",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node synthetic-25.mjs" },
+  "dependencies": { "canvas": "^3.0.0", "qrcode": "^1.5.4", "zxing-wasm": "3.1.8" }
+}
