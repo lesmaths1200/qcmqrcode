@@ -679,7 +679,7 @@ des pancartes avant de poursuivre.
 
 La V2 doit renforcer l'expérience de scan en classe, la lisibilité des
 contrôles, la présentation des résultats et la conservation des données.
-Les cinq axes ci-dessous sont les améliorations explicitement demandées.
+Les axes ci-dessous sont les améliorations explicitement demandées.
 
 ### V2-01 — Scan réellement collectif
 
@@ -801,6 +801,40 @@ navigateur et une possibilité d'export/restauration. Elle ne signifie
 pas, à ce stade, une synchronisation cloud automatique. Cette dernière
 nécessiterait une décision et des exigences supplémentaires en matière
 de comptes, d'hébergement et de protection des données.
+
+### V2-06 — Scan en direct et scores en temps réel
+
+Objectif : permettre à l'enseignant de balayer la classe avec la caméra, sans
+prendre de photo, et de voir les réponses puis les scores se mettre à jour
+immédiatement.
+
+Exigences :
+
+- analyser le flux vidéo en continu (caméra arrière, `getUserMedia`) avec les
+  cadres, numéros/prénoms et réponses affichés en superposition en temps réel ;
+- ne retenir une réponse que si elle est lue de façon identique sur plusieurs
+  images successives (stabilisation), pour éviter les lectures parasites ;
+- ne jamais attribuer de réponse à une orientation incertaine, à un QR code
+  inconnu ou à un doublon ;
+- proposer une validation en un geste (bouton « Valider ») et, en option
+  réglable, une validation automatique après stabilité de la lecture ;
+- conserver un récapitulatif rapide des élèves non lus ou incertains avant
+  l'enregistrement, avec correction manuelle possible ;
+- mettre à jour les scores et le classement dès qu'une question est validée ;
+- garder le mode « photo par question » comme solution de repli, si la lecture
+  en direct de 20 à 25 pancartes n'est pas assez fiable ou assez rapide sur les
+  appareils cibles ;
+- mesurer et documenter les performances (images analysées par seconde, taux de
+  lecture correcte) sur iPhone et iPad avant de proposer la validation
+  automatique.
+
+Critères d'acceptation :
+
+- [ ] La caméra en direct lit les pancartes d'une classe réelle de 20 à 25
+      élèves avec les mêmes résultats que la photo.
+- [ ] Une réponse n'est enregistrée qu'après stabilité sur plusieurs images.
+- [ ] Les scores sont recalculés immédiatement après validation.
+- [ ] Le mode photo reste disponible.
 
 ### 11.6 Priorité absolue : valider l'orientation avec une vraie pancarte
 
