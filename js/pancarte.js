@@ -1,7 +1,7 @@
 // Génération des pancartes (SVG). Le QR ne contient qu'un numéro : « QRQC:n ».
 import { PREFIX } from "./logic.js";
 
-function modules(text) {
+export function qrModules(text) {
   const qr = qrcode(0, "M");
   qr.addData(text);
   qr.make();
@@ -12,7 +12,7 @@ function modules(text) {
 
 /* Lettre en haut = réponse. Rotation de 90° horaire : le bord gauche passe en haut → B à gauche, C en bas, D à droite. */
 export function pancarteSVG(num) {
-  const { n, dark } = modules(PREFIX + num);
+  const { n, dark } = qrModules(PREFIX + num);
   const size = 54, x0 = 23, y0 = 23, m = size / n;
   let path = "";
   for (const [c, r] of dark) path += `M${(x0 + c * m).toFixed(3)} ${(y0 + r * m).toFixed(3)}h${(m + 0.02).toFixed(3)}v${(m + 0.02).toFixed(3)}h-${(m + 0.02).toFixed(3)}z`;

@@ -3,6 +3,7 @@ import { LETTERS, parseNames, addStudents, interpretDetections, resolveStudent, 
 import * as db from "./store.js";
 import { readImageData, toWorkCanvas, drawOverlay, COLORS, LiveScanner } from "./scan.js";
 import { pancartesHTML } from "./pancarte.js";
+import { signsPDF, listPDF } from "./pdf.js";
 
 const $app = document.getElementById("app");
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -19,6 +20,13 @@ function download(name, blob) {
   a.href = URL.createObjectURL(blob); a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1500);
 }
+const canShareFiles = (f) => { try { return !!(navigator.canShare && navigator.canShare({ files: [f] })); } catch (e) { return false; } };
+async function shareFile(name, blob) {
+  const f = new File([blob], name, { type: blob.type });
+  if (!canShareFiles(f)) return toast("Le partage n'est pas disponible ici : utilisez « Télécharger ».", true);
+  try { await navigator.share({ files: [f], title: name }); } catch (e) { if (e.name !== "AbortError") toast("Partage impossible : " + e.message, true); }
+}
+const shareBtn = (id) => (typeof navigator.canShare === "function" ? `<button id="${id}">Partager / envoyer par mail</button>` : "");
 const nameOf = (cls, num) => (cls.students.find((s) => s.num === num) || {}).name || "n° " + num;
 
 /* ================= routeur ================= */
@@ -122,25 +130,31 @@ async function viewClass(id) {
 async function viewSigns(id) {
   const cls = await db.get("classes", id);
   if (!cls) return (location.hash = "#/");
+  const nums = cls.students.map((s) => s.num);
+  const safe = cls.name.replace(/[^\w\-]+/g, "_") || "classe";
   $app.innerHTML = `
-    <p class="noprint"><a href="#/classe/${cls.id}">← ${esc(cls.name)}</a></p>
-    <div class="card noprint">
+    <p><a href="#/classe/${cls.id}">← ${esc(cls.name)}</a></p>
+    <div class="card">
       <h2>Pancartes — ${esc(cls.name)}</h2>
-      <p>${cls.students.length} pancarte(s), numéros ${cls.students.map((s) => s.num).join(", ") || "—"}. Imprimez à 100 %, papier blanc mat, puis découpez.</p>
-      <div class="row">
-        <label>Format <select id="layout"><option value="2">Grand (2 par page)</option><option value="4">Moyen (4 par page)</option></select></label>
-        <button class="primary" id="printsigns">Imprimer les pancartes</button>
-        <button id="printlist">Imprimer la liste n° ↔ prénom</button>
-      </div>
-      <p class="hint">La liste de correspondance est pour vous seul(e) : ne la distribuez pas.</p>
+      <p>${nums.length} pancarte(s), numéros ${nums.join(", ") || "—"}. Imprimez le PDF à 100 % (« taille réelle », sans ajuster à la page), papier blanc mat, puis découpez.</p>
+      <div class="row"><label>Format <select id="layout"><option value="2">Grand (2 par page A4)</option><option value="4">Moyen (4 par page A4)</option></select></label></div>
+      <div class="row"><button class="primary" id="dl-signs">Télécharger le PDF des pancartes</button>${shareBtn("sh-signs")}</div>
+      <h3>Liste n° ↔ prénom</h3>
+      <p class="hint">Pour vous seul(e) : ne la distribuez pas.</p>
+      <div class="row"><button id="dl-list">Télécharger la liste (PDF)</button>${shareBtn("sh-list")}</div>
+      <p class="hint">Sur iPhone, « Partager » ouvre la feuille de partage : Mail, Enregistrer dans Fichiers, Imprimer…</p>
     </div>
-    <div id="sheet" class="printsheet"></div>
-    <div class="printlist card"><h2>${esc(cls.name)} — correspondance (confidentiel)</h2>
-      <table><thead><tr><th>N°</th><th>Prénom</th></tr></thead><tbody>${cls.students.map((s) => `<tr><td>${s.num}</td><td>${esc(s.name)}</td></tr>`).join("")}</tbody></table></div>`;
-  const draw = () => { document.getElementById("sheet").innerHTML = pancartesHTML(cls.students.map((s) => s.num), +document.getElementById("layout").value); };
+    <div class="card"><h3>Aperçu</h3><div id="sheet" class="printsheet"></div></div>`;
+  const per = () => +document.getElementById("layout").value;
+  const draw = () => { document.getElementById("sheet").innerHTML = pancartesHTML(nums, per()); };
   document.getElementById("layout").onchange = draw; draw();
-  document.getElementById("printsigns").onclick = () => { document.body.dataset.print = "sheet"; window.print(); };
-  document.getElementById("printlist").onclick = () => { document.body.dataset.print = "list"; window.print(); };
+  const signs = () => ({ name: `pancartes-${safe}.pdf`, blob: signsPDF(nums, per()) });
+  const list = () => ({ name: `liste-${safe}.pdf`, blob: listPDF(cls.name, cls.students) });
+  document.getElementById("dl-signs").onclick = () => { const f = signs(); download(f.name, f.blob); toast("PDF des pancartes généré."); };
+  document.getElementById("dl-list").onclick = () => { const f = list(); download(f.name, f.blob); toast("Liste générée."); };
+  const s1 = document.getElementById("sh-signs"), s2 = document.getElementById("sh-list");
+  if (s1) s1.onclick = () => { const f = signs(); shareFile(f.name, f.blob); };
+  if (s2) s2.onclick = () => { const f = list(); shareFile(f.name, f.blob); };
 }
 
 /* ================= quiz : création / aperçu ================= */
@@ -467,16 +481,18 @@ async function viewResults(id) {
         <p class="hint">* = réponse saisie ou corrigée à la main · ? = non détecté · abs = absent</p>
       </div>
       <div class="card noprint">
-        <button class="primary" id="csv">Exporter en CSV (Excel)</button>
+        <button class="primary" id="csv">Exporter en CSV (Excel)</button>${shareBtn("sh-csv")}
         <a class="btn" href="#/session/${quiz.id}">Retour à la collecte</a>
         ${quiz.status !== "completed" && done === n ? "" : ""}
       </div>`;
     document.getElementById("hide").onchange = (e) => { hide = e.target.checked; render(); };
     document.getElementById("full").onclick = () => { const el = document.getElementById("board"); (el.requestFullscreen || el.webkitRequestFullscreen || (() => toast("Plein écran indisponible ici.", true))).call(el); };
-    document.getElementById("csv").onclick = () => {
-      const csv = resultsCSV(quiz, cls.name, rows, new Date(quiz.createdAt).toISOString().slice(0, 10));
-      download(`resultats-${quiz.title.replace(/[^\w\-]+/g, "_") || "quiz"}.csv`, new Blob([csv], { type: "text/csv;charset=utf-8" }));
-    };
+    const csvFile = () => ({
+      name: `resultats-${quiz.title.replace(/[^\w\-]+/g, "_") || "quiz"}.csv`,
+      blob: new Blob([resultsCSV(quiz, cls.name, rows, new Date(quiz.createdAt).toISOString().slice(0, 10))], { type: "text/csv" }),
+    });
+    document.getElementById("csv").onclick = () => { const f = csvFile(); download(f.name, f.blob); };
+    const shc = document.getElementById("sh-csv"); if (shc) shc.onclick = () => { const f = csvFile(); shareFile(f.name, f.blob); };
   };
   render();
 }
@@ -492,16 +508,16 @@ async function viewData() {
       <p>${classes.length} classe(s), ${quizzes.length} quiz.</p>
       <p class="hint">Les données sont stockées <b>uniquement dans ce navigateur</b>, sur cet appareil. Elles peuvent être perdues si vous effacez les données du site ou changez d'appareil : exportez régulièrement une sauvegarde. ${persisted ? "Le stockage est marqué « persistant »." : ""}</p>
       <div class="row">
-        <button class="primary" id="exp">Exporter une sauvegarde (JSON)</button>
+        <button class="primary" id="exp">Exporter une sauvegarde (JSON)</button>${shareBtn("sh-exp")}
         <label class="filebtn">Restaurer une sauvegarde<input id="imp" type="file" accept="application/json,.json"></label>
       </div>
       <p class="hint">La sauvegarde contient les prénoms : conservez-la en lieu sûr.</p>
       <div class="row"><button class="danger" id="wipe">Tout effacer</button></div>
       <p class="muted"><a href="poc.html">Page de test d'orientation</a></p>
     </div>`;
-  document.getElementById("exp").onclick = async () => {
-    download(`qcmqr-sauvegarde-${new Date().toISOString().slice(0, 10)}.json`, new Blob([JSON.stringify(await db.exportAll())], { type: "application/json" }));
-  };
+  const backup = async () => ({ name: `qcmqr-sauvegarde-${new Date().toISOString().slice(0, 10)}.json`, blob: new Blob([JSON.stringify(await db.exportAll())], { type: "application/json" }) });
+  document.getElementById("exp").onclick = async () => { const f = await backup(); download(f.name, f.blob); };
+  const she = document.getElementById("sh-exp"); if (she) she.onclick = async () => { const f = await backup(); shareFile(f.name, f.blob); };
   document.getElementById("imp").onchange = async (e) => {
     try {
       const data = JSON.parse(await e.target.files[0].text());
