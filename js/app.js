@@ -412,6 +412,7 @@ async function viewSession(id) {
     if (R.error) box.innerHTML = `<p class="ko">Liaison impossible (${esc(R.error)}). Le réseau bloque peut-être le pair-à-pair ou le service de mise en relation : utilisez la photo ou le direct sur cet appareil.</p>`;
     else if (R.conn && R.conn.open) box.innerHTML = `<p class="ok">📱 Téléphone connecté${R.fps ? ` — ${R.fps} analyses/s` : ""}. Photographiez la classe avec le téléphone ; la validation peut se faire depuis le téléphone ou ici.</p><button id="unpair" class="small">Déconnecter le téléphone</button>`;
     else if (!R.open) box.innerHTML = `<p class="muted">Connexion au service de mise en relation…</p>`;
+    else if (R.attempt) box.innerHTML = `<p class="warn">Un téléphone essaie de se connecter… (${esc(R.ice || "…")})</p><p class="muted">Si cela dure plus de 20 s, la liaison directe est bloquée par un des réseaux.</p>`;
     else box.innerHTML = `<div class="pair"><div>${qrSvg(pairUrl(R.id), 200)}</div><div><p><b>Scannez ce QR code avec l'appareil photo de l'iPhone</b> et ouvrez le lien. Le téléphone devient la caméra de cet écran.</p><p class="muted">Lien à usage unique pour cette session. Seuls les numéros et orientations sont envoyés, ni photo ni prénom.</p></div></div>`;
     const u = document.getElementById("unpair"); if (u) u.onclick = () => { closeRemote(); S.mode = "photo"; render(); };
   }
@@ -427,10 +428,11 @@ async function viewSession(id) {
     peer.on("error", (e) => { R.error = e.type; paintRemote(); });
     peer.on("connection", (conn) => {
       if (R.conn && R.conn.open) { conn.on("open", () => { conn.send({ type: "busy" }); setTimeout(() => conn.close(), 300); }); return; }
-      R.conn = conn;
-      conn.on("open", () => { S.mode = "remote"; render(); sendInfo(true); toast("Téléphone connecté."); });
+      R.conn = conn; R.attempt = true; R.ice = "démarrage"; paintRemote();
+      conn.on("iceStateChanged", (st) => { R.ice = st; paintRemote(); });
+      conn.on("open", () => { R.attempt = false; S.mode = "remote"; render(); sendInfo(true); toast("Téléphone connecté."); });
       conn.on("data", onRemoteData);
-      conn.on("close", () => { if (S.remote === R) { R.conn = null; paintRemote(); toast("Téléphone déconnecté.", true); } });
+      conn.on("close", () => { if (S.remote === R) { R.conn = null; R.attempt = false; paintRemote(); toast("Téléphone déconnecté.", true); } });
     });
   }
   function sendInfo(force) {

@@ -17,10 +17,11 @@ export function viewPhone(id, $app, toast) {
       <div id="pcam" class="status"></div>
       <div class="canvaswrap" id="pwrap" hidden><video id="video" playsinline muted hidden></video><canvas id="view"></canvas></div>
       <div id="pinfo" class="status"></div>
+      <div id="pdiag" class="muted"></div>
       <div class="row stickybar"><button class="primary big" id="pvalid">Valider la question</button></div>
       <p class="hint">Cet appareil n'envoie à l'ordinateur que les numéros des pancartes et leur orientation : ni photo, ni prénom.</p>
     </div>`;
-  const st = document.getElementById("pstatus"), info = document.getElementById("pinfo"), cam = document.getElementById("pcam");
+  const st = document.getElementById("pstatus"), info = document.getElementById("pinfo"), cam = document.getElementById("pcam"), diag = document.getElementById("pdiag");
   const btnStart = document.getElementById("pstart"), btnValid = document.getElementById("pvalid");
   let peer, conn, scanner, wake, lastSend = 0, closed = false;
 
@@ -51,6 +52,8 @@ export function viewPhone(id, $app, toast) {
     peer.on("open", (pid) => {
       st.textContent = "Téléphone enregistré (" + pid.slice(0, 8) + "…), recherche de l'ordinateur…";
       conn = peer.connect(id, { reliable: true, serialization: "json" });
+      diag.textContent = "Liaison directe : démarrage…";
+      conn.on("iceStateChanged", (s) => { diag.textContent = "Liaison directe : " + s; });
       conn.on("open", () => { attempt = 0; clearTimeout(waiting); st.textContent = "✅ Connecté à l'ordinateur."; retryBtn.hidden = true; btnValid.disabled = false; conn.send({ type: "hello" }); });
       conn.on("close", () => { if (!closed) fail("Connexion perdue avec l'ordinateur."); });
       conn.on("data", (m) => {
