@@ -18,11 +18,13 @@ export function viewPhone(session, brokerParam, $app, toast) {
       <div class="canvaswrap" id="pwrap" hidden><video id="video" playsinline muted hidden></video><canvas id="view"></canvas></div>
       <div id="pseen" class="muted"></div>
       <div id="pinfo" class="status"></div>
+      <div id="pmsg" class="status"></div>
+      <div class="row"><button id="pforce" class="danger" hidden>Valider quand même</button></div>
       <div id="pdiag" class="muted"></div>
       <div class="row stickybar"><button class="primary big" id="pvalid">Valider la question</button></div>
       <p class="hint">Cet appareil n'envoie à l'ordinateur que les numéros des pancartes et leur orientation : ni photo, ni prénom.</p>
     </div>`;
-  const st = document.getElementById("pstatus"), info = document.getElementById("pinfo"), cam = document.getElementById("pcam"), diag = document.getElementById("pdiag"), seen = document.getElementById("pseen");
+  const st = document.getElementById("pstatus"), info = document.getElementById("pinfo"), cam = document.getElementById("pcam"), diag = document.getElementById("pdiag"), seen = document.getElementById("pseen"), msg = document.getElementById("pmsg"), btnForce = document.getElementById("pforce");
   const btnStart = document.getElementById("pstart"), btnValid = document.getElementById("pvalid");
   const me = randomToken(10);
   let chan, scanner, wake, lastSend = 0, lastDiag = 0, closed = false, relayOk = false, lastInfo = 0, pcSaysBusy = false, timer;
@@ -50,14 +52,20 @@ export function viewPhone(session, brokerParam, $app, toast) {
         lastInfo = performance.now(); pcSaysBusy = !!m.phone && m.phone !== me;
         info.textContent = `Question ${m.q}/${m.n} — ${m.stable}/${m.total} lus${m.missing ? `, ${m.missing} manquant(s)` : ""}${m.validated ? " (déjà validée)" : ""}`;
         refresh();
-      } else if (m.type === "refused" && m.to === me) { info.textContent = "⚠ " + m.why; if (navigator.vibrate) navigator.vibrate(200); }
+      } else if (m.type === "refused" && m.to === me) {
+        showMsg("⚠ " + m.why, 15000); btnForce.hidden = !m.canForce; if (navigator.vibrate) navigator.vibrate(200);
+      } else if (m.type === "validated") { btnForce.hidden = true; showMsg(`✅ Question ${m.q} validée.`, 6000); if (navigator.vibrate) navigator.vibrate(80); }
     },
   });
   timer = setInterval(() => { if (relayOk) { chan.send({ type: "ping", c: me }); refresh(); } }, 2000);
 
+  let msgTimer;
+  function showMsg(t, ms) { msg.textContent = t; clearTimeout(msgTimer); msgTimer = setTimeout(() => { msg.textContent = ""; btnForce.hidden = true; }, ms); }
+  const sendValidate = (force) => chan.send({ type: "validate", c: me, id: randomToken(6), force: !!force }, 1);
+  btnForce.onclick = () => { if (confirm("Les élèves non lus auront 0 point. Valider quand même ?")) { sendValidate(true); btnForce.hidden = true; showMsg("Validation envoyée…", 4000); } };
   btnValid.onclick = () => {
-    if (performance.now() - lastInfo > 5000) { info.textContent = "⚠ Pas de réponse de l'ordinateur : validez depuis le PC, ou vérifiez qu'il affiche le QR code."; return; }
-    chan.send({ type: "validate", c: me, id: randomToken(6) }, 1); info.textContent = "Validation envoyée…";
+    if (performance.now() - lastInfo > 5000) { showMsg("⚠ Pas de réponse de l'ordinateur : validez depuis le PC, ou vérifiez qu'il affiche le QR code.", 8000); return; }
+    sendValidate(false); showMsg("Validation envoyée…", 4000);
   };
   btnStart.onclick = async () => {
     btnStart.disabled = true;
@@ -93,7 +101,7 @@ export function viewPhone(session, brokerParam, $app, toast) {
   };
 
   return () => {
-    closed = true; clearInterval(timer);
+    closed = true; clearInterval(timer); clearTimeout(msgTimer);
     try { if (scanner) scanner.stop(); } catch (e) { /* ignore */ }
     try { if (wake) wake.release(); } catch (e) { /* ignore */ }
     try { if (chan) chan.close(); } catch (e) { /* ignore */ }

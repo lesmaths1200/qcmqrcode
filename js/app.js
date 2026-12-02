@@ -227,7 +227,8 @@ async function viewSession(id) {
   const S = {
     q: Math.max(0, quiz.answers.findIndex((_, i) => !quiz.validated[i])),
     reads: new Map(), manual: {}, unknown: [], mirrored: [],
-    mode: "photo", live: null, remote: null, stab: new Stabilizer(5, 3), auto: false, lastCanvas: null, dirty: false,
+    mode: "photo", live: null, remote: null, stab: new Stabilizer(5, 3), auto: localStorage.getItem("qcmqr-auto") !== "0", lastCanvas: null, dirty: false,
+    qStart: performance.now(), autoSince: 0, cancelSig: null,
   };
   if (S.q < 0) S.q = 0;
   if (quiz.answers.every((_, i) => quiz.validated[i])) S.q = quiz.answers.length - 1;
@@ -237,7 +238,7 @@ async function viewSession(id) {
   cleanup = () => { stopLive(); closeRemote(); };
 
   function loadQuestion(q) {
-    stopLive(); S.q = q; S.reads = new Map(); S.manual = {}; S.unknown = []; S.mirrored = []; S.mode = S.remote && remoteAlive() ? "remote" : "photo"; S.stab.reset(); S.lastCanvas = null; S.dirty = false;
+    stopLive(); S.q = q; S.reads = new Map(); S.manual = {}; S.unknown = []; S.mirrored = []; S.mode = S.remote && remoteAlive() ? "remote" : "photo"; S.stab.reset(); S.lastCanvas = null; S.dirty = false; S.qStart = performance.now(); S.autoSince = 0; S.cancelSig = null;
     const stored = quiz.responses[q];
     if (quiz.validated[q] && stored) {
       for (const s of cls.students) {
@@ -269,7 +270,8 @@ async function viewSession(id) {
           <button id="m-remote" class="${S.mode === "remote" ? "primary" : ""}">📱 Téléphone</button>
           ${S.mode === "photo" ? `<label class="filebtn">Prendre / choisir une photo<input id="file" type="file" accept="image/*"></label>` : ""}
         </div>
-        ${S.mode === "live" || S.mode === "remote" ? `<label class="check"><input type="checkbox" id="auto" ${S.auto ? "checked" : ""}> Validation automatique quand tous les élèves non absents sont lus et stables 2 s</label>` : ""}
+        ${S.mode === "live" || S.mode === "remote" ? `<label class="check"><input type="checkbox" id="auto" ${S.auto ? "checked" : ""}> Validation automatique quand tous les élèves non absents sont lus (compte à rebours de 3 s, annulable)</label>
+        <div id="autobanner" class="banner" hidden></div>` : ""}
         <div id="status" class="status"></div>
         <div id="remotebox" ${S.mode === "remote" ? "" : "hidden"}></div>
         <div class="canvaswrap" id="vwrap" ${(S.mode === "photo" && !S.lastCanvas) || S.mode === "remote" ? "hidden" : ""}><video id="video" playsinline muted hidden></video><canvas id="view"></canvas></div>
@@ -302,7 +304,7 @@ async function viewSession(id) {
     document.getElementById("m-remote").onclick = () => startRemote();
     const f = document.getElementById("file");
     if (f) f.onchange = onFile;
-    const au = document.getElementById("auto"); if (au) au.onchange = () => (S.auto = au.checked);
+    const au = document.getElementById("auto"); if (au) au.onchange = () => { S.auto = au.checked; try { localStorage.setItem("qcmqr-auto", au.checked ? "1" : "0"); } catch (e) { /* ignore */ } };
     document.getElementById("validate").onclick = () => validate(false);
     const sk = document.getElementById("skip");
     if (sk) sk.onclick = () => { if (S.dirty && !confirm("Les réponses non validées de cette question seront perdues. Continuer ?")) return; loadQuestion(q + 1); };
@@ -430,6 +432,7 @@ async function viewSession(id) {
     R.timer = setInterval(() => {
       if (S.remote !== R) return;
       sendInfo(true);
+      if (S.auto && S.mode === "remote") autoCheck();
       const alive = remoteAlive();
       if (alive !== R.was) {
         R.was = alive;
@@ -469,7 +472,7 @@ async function viewSession(id) {
       const dups = unresolvedDuplicates(cls.students, S.reads, S.manual);
       const missing = finals().filter(({ f }) => f.status === "not_detected").length;
       if (dups.length) R.chan.send({ type: "refused", to: m.c, why: "Doublon à résoudre sur l'ordinateur." }, 1);
-      else if (missing) R.chan.send({ type: "refused", to: m.c, why: `${missing} élève(s) non lus : marquez-les absents ou validez depuis l'ordinateur.` }, 1);
+      else if (missing && !m.force) R.chan.send({ type: "refused", to: m.c, canForce: true, why: `${missing} élève(s) non lu(s) : pancartes mal vues ? Rapprochez-vous et attendez, ou touchez « Valider quand même » (0 point pour eux).` }, 1);
       else validate(true);
     }
   }
@@ -497,11 +500,27 @@ async function viewSession(id) {
       document.getElementById("status").textContent = "Caméra impossible : " + (e.message || e.name) + ". Utilisez le mode Photo.";
     }
   }
+  /* Validation automatique : tous les élèves non absents ont une réponse stable. Garde-fous : attente minimale de 6 s
+     après l'affichage de la question (les élèves n'ont pas encore tourné leur pancarte), réponses inchangées depuis 2 s,
+     puis compte à rebours de 3 s annulable. */
   function autoCheck() {
+    const banner = document.getElementById("autobanner");
+    const hide = () => { S.autoSince = 0; if (banner) banner.hidden = true; };
     const fin = finals();
     const need = fin.filter(({ f }) => f.status !== "absent");
     const ready = need.length > 0 && need.every(({ f }) => f.answer) && unresolvedDuplicates(cls.students, S.reads, S.manual).length === 0;
-    if (ready && S.stab.stableForMs() >= 2000) validate(true);
+    const now = performance.now();
+    if (!ready || S.stab.sig === S.cancelSig) return hide();
+    const waitLeft = 6000 - (now - S.qStart), stableLeft = 2000 - S.stab.stableForMs();
+    if (waitLeft > 0 || stableLeft > 0) { if (banner) { banner.hidden = false; banner.innerHTML = `Toutes les réponses sont lues — je vérifie qu'elles sont stables…`; } S.autoSince = 0; return; }
+    if (!S.autoSince) S.autoSince = now;
+    const left = 3000 - (now - S.autoSince);
+    if (left <= 0) { hide(); return validate(true); }
+    if (banner) {
+      banner.hidden = false;
+      banner.innerHTML = `✅ Toutes les réponses sont lues — validation dans <b>${Math.ceil(left / 1000)} s</b> <button class="small" id="autocancel">Annuler</button>`;
+      document.getElementById("autocancel").onclick = () => { S.cancelSig = S.stab.sig; hide(); toast("Validation automatique annulée pour ces réponses."); };
+    }
   }
 
   /* ---- validation ---- */
@@ -518,6 +537,7 @@ async function viewSession(id) {
     quiz.status = quiz.answers.every((_, i) => quiz.validated[i]) ? "completed" : "in_progress";
     await db.put("quizzes", quiz);
     stopLive(); S.dirty = false;
+    if (S.remote && S.remote.open) S.remote.chan.send({ type: "validated", to: S.remote.phone, q: S.q + 1 }, 1);
     const next = quiz.answers.findIndex((_, i) => !quiz.validated[i]);
     toast(`Question ${S.q + 1} validée.`);
     if (next >= 0) loadQuestion(next);
