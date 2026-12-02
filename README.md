@@ -47,3 +47,7 @@ cd tests && npm install && npm test   # logique : scores, rangs, ex æquo, stabi
 - **Projection** (dans la session) : « Afficher la question » (plein écran dans la page, Échap pour fermer) ou « Fenêtre de projection » (fenêtre séparée à glisser sur le vidéoprojecteur, synchronisée via BroadcastChannel).
 - À la validation d'une question, la bonne réponse est surlignée à l'écran ; la question suivante n'est projetée que sur « ▶ Projeter la question N ».
 - Le contenu reste dans le navigateur (IndexedDB, inclus dans la sauvegarde JSON), jamais dans le dépôt. Tout le texte est échappé ; seules les images `data:image/…` sont acceptées.
+
+## Import / export des questions (v19)
+
+Page « Contenu des questions » → « Importer / exporter » : export JSON (complet, images incluses) ou texte (`Q1: …`, `A) …` à `D) …`, `R: C`) ; import par fichier ou par collage, en ajoutant à la suite ou en remplaçant. Le texte collé peut venir d'une génération par IA.

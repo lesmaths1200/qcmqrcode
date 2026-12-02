@@ -129,3 +129,4 @@ video[hidden] { display:none; }
 .qopts .opt.dim { opacity:.45; }
 code.mathfail { background:#7f1d1d; color:#fecaca; padding:0 .2em; border-radius:3px; }
 @media (max-width:600px){ .qopts, .optgrid { grid-template-columns:1fr; } }
+.io { margin-top:.6rem } .io textarea { width:100%; box-sizing:border-box; font:inherit }
