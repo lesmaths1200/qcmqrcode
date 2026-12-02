@@ -1,0 +1,14 @@
+import test from "node:test"; import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import { renderRich, isSafeImg, questionHTML } from "../js/rich.js";
+const katex = createRequire(import.meta.url)("../vendor/katex/katex.min.js");
+const m = (t, d) => katex.renderToString(t, { displayMode: d, throwOnError: true, trust: false });
+test("échappe le HTML", () => { const h = renderRich('<img src=x onerror=alert(1)> "a" & b', m); assert.ok(!h.includes("<img")); assert.ok(h.includes("&lt;img")); });
+test("gras / italique / saut de ligne", () => assert.equal(renderRich("**a** *b*\nc", m), "<strong>a</strong> <em>b</em><br>c"));
+test("formule en ligne et en bloc", () => { assert.ok(renderRich("$x^2$", m).includes("katex")); assert.ok(renderRich("$$\\frac{1}{2}$$", m).includes("katex-display")); });
+test("montants en dollars non pris pour des formules", () => assert.equal(renderRich("5 $ et 6 $", m), "5 $ et 6 $"));
+test("formule invalide : repli texte échappé", () => { const h = renderRich("$\\frac{$", m); assert.ok(h.includes("mathfail")); });
+test("HTML dans une formule neutralisé", () => { const h = renderRich("$<script>alert(1)</script>$", m); assert.ok(!h.includes("<script")); });
+test("marqueur nul injecté ignoré", () => assert.equal(renderRich("a\u00000\u0000b", m), "a0b"));
+test("images : seuls les data:image sont acceptés", () => { assert.ok(isSafeImg("data:image/png;base64,AAAA")); assert.ok(!isSafeImg("javascript:alert(1)")); assert.ok(!isSafeImg("http://x/y.png")); assert.ok(!isSafeImg('data:image/png;base64,AA" onerror="x')); });
+test("questionHTML : réponse mise en évidence", () => { const h = questionHTML({ text: "t", img: "", opts: ["1", "2", "3", "4"] }, 2, m, { reveal: true, answer: "C" }); assert.match(h, /opt good"><b>C/); assert.match(h, /Question 2/); });

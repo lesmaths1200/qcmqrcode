@@ -39,3 +39,11 @@ cd tests && npm install && npm test   # logique : scores, rangs, ex æquo, stabi
 - jsPDF (PDF des pancartes, licence MIT)
 - zxing-wasm 3.1.8 (lecture QR, licence MIT/Apache-2.0)
 - qrcode-generator (génération QR, licence MIT)
+
+
+## Mode « question sur écran » (v18)
+
+- **Contenu des questions** (page du quiz → « Contenu des questions (écran) ») : énoncé, image, réponses A–D, avec aperçu en direct. Formules LaTeX `$x^2$` / `$$\frac{a}{b}$$` (KaTeX, embarqué dans `vendor/katex`, aucun service externe), `**gras**`, `*italique*`.
+- **Projection** (dans la session) : « Afficher la question » (plein écran dans la page, Échap pour fermer) ou « Fenêtre de projection » (fenêtre séparée à glisser sur le vidéoprojecteur, synchronisée via BroadcastChannel).
+- À la validation d'une question, la bonne réponse est surlignée à l'écran ; la question suivante n'est projetée que sur « ▶ Projeter la question N ».
+- Le contenu reste dans le navigateur (IndexedDB, inclus dans la sauvegarde JSON), jamais dans le dépôt. Tout le texte est échappé ; seules les images `data:image/…` sont acceptées.

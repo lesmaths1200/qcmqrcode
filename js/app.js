@@ -7,6 +7,8 @@ import { randomToken, pairUrl, relayAvailable, openPcChannel } from "./remote.js
 import { viewPhone } from "./phone.js";
 import { VERSION } from "./version.js";
 import { signsPDF, listPDF } from "./pdf.js";
+import { viewQuestions } from "./editor.js";
+import { paintQuestion, openOverlay, chanName, viewProjection } from "./present.js";
 
 const $app = document.getElementById("app");
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -42,6 +44,8 @@ async function route() {
     if (view === "classe") await viewClass(id);
     else if (view === "pancartes") await viewSigns(id);
     else if (view === "quiz") await viewQuiz(id);
+    else if (view === "questions") await viewQuestions(id, $app, toast);
+    else if (view === "projection") cleanup = viewProjection(id, $app);
     else if (view === "session") await viewSession(id);
     else if (view === "resultats") await viewResults(id);
     else if (view === "donnees") await viewData();
@@ -190,6 +194,7 @@ async function viewQuiz(id) {
       </div>
       ${quiz.isNew ? "" : `<div class="card">
         <a class="btn primary" href="#/session/${quiz.id}">${quiz.status === "completed" ? "Rouvrir la collecte" : locked ? "Reprendre le quiz" : "Démarrer le quiz"}</a>
+        <a class="btn" href="#/questions/${quiz.id}">Contenu des questions (écran)</a>
         <a class="btn" href="#/resultats/${quiz.id}">Résultats</a>
         <button class="danger" id="delquiz">Supprimer</button>
       </div>`}`;
@@ -233,9 +238,16 @@ async function viewSession(id) {
   if (S.q < 0) S.q = 0;
   if (quiz.answers.every((_, i) => quiz.validated[i])) S.q = quiz.answers.length - 1;
 
+  const P = { q: S.q, reveal: false, ov: null, chan: typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(chanName(quiz.id)) : null };
+  const pState = () => ({ q: P.q, reveal: P.reveal });
+  const pSync = () => { if (P.chan) P.chan.postMessage({ type: "state", ...pState() }); if (P.ov) P.ov.repaint(); };
+  const pButtons = () => { const b = document.getElementById("p-rev"); if (b) b.textContent = P.reveal ? "Masquer la réponse" : "Montrer la réponse"; const n = document.getElementById("p-next"); if (n) { n.hidden = P.q === S.q; n.textContent = `▶ Projeter la question ${S.q + 1}`; } };
+  const toggleReveal = () => { P.reveal = !P.reveal; pSync(); pButtons(); };
+  const projectNext = () => { P.q = S.q; P.reveal = false; pSync(); pButtons(); };
+  if (P.chan) P.chan.onmessage = (e) => { if (e.data && e.data.type === "need") pSync(); };
   const stopLive = () => { if (S.live) { S.live.stop(); S.live = null; } };
   const closeRemote = () => { if (S.remote) { const R = S.remote; S.remote = null; try { clearInterval(R.timer); setTimeout(() => R.chan.close(), 800); } catch (e) { /* ignore */ } } };
-  cleanup = () => { stopLive(); closeRemote(); };
+  cleanup = () => { stopLive(); closeRemote(); if (P.ov) P.ov.close(); if (P.chan) P.chan.close(); };
 
   function loadQuestion(q) {
     stopLive(); S.q = q; S.reads = new Map(); S.manual = {}; S.unknown = []; S.mirrored = []; S.mode = S.remote && remoteAlive() ? "remote" : "photo"; S.stab.reset(); S.lastCanvas = null; S.dirty = false; S.qStart = performance.now(); S.autoSince = 0; S.cancelSig = null;
@@ -250,7 +262,8 @@ async function viewSession(id) {
         else S.manual[s.num] = "none";
       }
     }
-    render();
+    if (!P.reveal || P.q === q) { P.q = q; P.reveal = false; }
+    render(); pSync();
     sendInfo(true);
   }
 
@@ -264,6 +277,13 @@ async function viewSession(id) {
       <div class="card">
         <h2>Question ${q + 1} / ${n} ${validated ? '<span class="badge ok">validée</span>' : ""}</h2>
         ${validated ? `<p class="hint">Cette question est déjà validée. Modifier puis re-valider remplace les réponses enregistrées et recalcule les scores.</p>` : ""}
+        <div class="row projrow">
+          <button id="p-show">🖥️ Afficher la question</button>
+          <button id="p-win">🪟 Fenêtre de projection</button>
+          <button id="p-rev">${P.reveal ? "Masquer la réponse" : "Montrer la réponse"}</button>
+          <button id="p-next" class="primary" ${P.q === S.q ? "hidden" : ""}>▶ Projeter la question ${S.q + 1}</button>
+          <a href="#/questions/${quiz.id}" class="btn">Modifier le contenu</a>
+        </div>
         <div class="row">
           <button id="m-photo" class="${S.mode === "photo" ? "primary" : ""}">📷 Photo</button>
           <button id="m-live" class="${S.mode === "live" ? "primary" : ""}">🎥 Direct</button>
@@ -299,6 +319,10 @@ async function viewSession(id) {
       if (S.dirty && !confirm("Les réponses non validées de cette question seront perdues. Continuer ?")) return;
       loadQuestion(+b.dataset.q);
     }));
+    document.getElementById("p-show").onclick = () => { if (P.ov) P.ov.close(); P.ov = openOverlay(quiz, pState, { onReveal: toggleReveal, onNext: projectNext, onClose: () => (P.ov = null) }); };
+    document.getElementById("p-win").onclick = () => { const w = window.open(location.pathname + "#/projection/" + quiz.id, "qcmqr-projection", "popup,width=1024,height=640"); if (!w) toast("Fenêtre bloquée : autorisez les pop-ups, ou utilisez « Afficher la question ».", true); else setTimeout(pSync, 700); };
+    document.getElementById("p-rev").onclick = toggleReveal;
+    document.getElementById("p-next").onclick = projectNext;
     document.getElementById("m-photo").onclick = () => { if (S.mode !== "photo") { stopLive(); S.mode = "photo"; render(); } };
     document.getElementById("m-live").onclick = () => startLive();
     document.getElementById("m-remote").onclick = () => startRemote();
@@ -535,6 +559,7 @@ async function viewSession(id) {
     const resp = {};
     for (const { s, f } of fin) resp[s.num] = { answer: f.answer, status: f.status };
     quiz.responses[S.q] = resp; quiz.validated[S.q] = true;
+    P.q = S.q; P.reveal = true; // la bonne réponse apparaît à l'écran dès la validation
     quiz.status = quiz.answers.every((_, i) => quiz.validated[i]) ? "completed" : "in_progress";
     await db.put("quizzes", quiz);
     stopLive(); S.dirty = false;
