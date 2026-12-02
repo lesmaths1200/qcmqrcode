@@ -83,7 +83,7 @@ table.detail td, table.detail th { text-align:center; white-space:nowrap; } tabl
 table.rank td { font-size:1.1rem; }
 tr.top1 td { background:#fef3c7; } tr.top2 td { background:#f3f4f6; } tr.top3 td { background:#ffedd5; }
 #board:fullscreen { background:#fff; padding:2rem; overflow:auto; } #board:fullscreen table.rank td { font-size:2rem; }
-#toast { position:fixed; left:50%; bottom:1.2rem; transform:translateX(-50%) translateY(200%); background:#111827; color:#fff; padding:.8rem 1.1rem; border-radius:10px; transition:transform .25s; z-index:50; max-width:90vw; }
+#toast { position:fixed; left:50%; top:.8rem; transform:translateX(-50%) translateY(-200%); background:#111827; color:#fff; padding:.8rem 1.1rem; border-radius:10px; transition:transform .25s; z-index:50; max-width:90vw; pointer-events:none; box-shadow:0 4px 14px rgba(0,0,0,.3); }
 #toast.show { transform:translateX(-50%) translateY(0); } #toast.bad { background:#b91c1c; }
 .printlist { display:none; }
 video[hidden] { display:none; }

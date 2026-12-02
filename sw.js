@@ -1,5 +1,5 @@
 // Service worker : fonctionnement hors ligne après la première visite.
-const CACHE = "qcmqr-v5";
+const CACHE = "qcmqr-v6";
 const FILES = ["./", "index.html", "poc.html", "poc.js", "style.css", "manifest.webmanifest",
   "js/app.js", "js/logic.js", "js/store.js", "js/scan.js", "js/pancarte.js", "js/pdf.js", "vendor/jspdf.umd.min.js",
   "vendor/qrcode-generator.js", "vendor/zxing-reader.iife.js", "vendor/zxing_reader.wasm",
