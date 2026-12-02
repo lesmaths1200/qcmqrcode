@@ -17,7 +17,7 @@ export function viewPhone(id, $app, toast) {
       <div id="pcam" class="status"></div>
       <div class="canvaswrap" id="pwrap" hidden><video id="video" playsinline muted hidden></video><canvas id="view"></canvas></div>
       <div id="pinfo" class="status"></div>
-      <div class="row stickybar"><button class="primary big" id="pvalid" disabled>Valider la question</button></div>
+      <div class="row stickybar"><button class="primary big" id="pvalid">Valider la question</button></div>
       <p class="hint">Cet appareil n'envoie à l'ordinateur que les numéros des pancartes et leur orientation : ni photo, ni prénom.</p>
     </div>`;
   const st = document.getElementById("pstatus"), info = document.getElementById("pinfo"), cam = document.getElementById("pcam");
@@ -29,21 +29,40 @@ export function viewPhone(id, $app, toast) {
   const waiting = setTimeout(() => {
     if (!(conn && conn.open)) st.innerHTML = "⏳ Toujours pas connecté à l'ordinateur. Vérifiez que l'écran du PC affiche encore le QR code (mode « Téléphone »), puis que les deux appareils ont Internet. Essayez les <b>données mobiles</b> du téléphone si le Wi-Fi est celui d'un établissement. Vous pouvez quand même démarrer la caméra pour tester.";
   }, 12000);
-  peer = new window.Peer(undefined, peerOptions());
-  peer.on("error", (e) => { st.textContent = e.type === "peer-unavailable" ? "Ordinateur introuvable : le QR code est peut-être périmé. Rescannez-le." : "Liaison impossible (" + e.type + "). Réseau bloquant le pair-à-pair ? Utilisez plutôt le téléphone seul."; });
-  peer.on("open", () => {
-    conn = peer.connect(id, { reliable: true, serialization: "json" });
-    conn.on("open", () => { st.textContent = "✅ Connecté à l'ordinateur."; btnValid.disabled = false; clearTimeout(waiting); conn.send({ type: "hello" }); });
-    conn.on("close", () => { if (!closed) { st.textContent = "Connexion perdue. Rescannez le QR code de l'ordinateur."; btnValid.disabled = true; } });
-    conn.on("data", (m) => {
-      if (m.type === "info") info.textContent = `Question ${m.q}/${m.n} — ${m.stable}/${m.total} lus${m.missing ? `, ${m.missing} manquant(s)` : ""}${m.validated ? " (déjà validée)" : ""}`;
-      else if (m.type === "refused") { info.textContent = "⚠ " + m.why; if (navigator.vibrate) navigator.vibrate(200); }
-      else if (m.type === "busy") st.textContent = "Un autre téléphone est déjà connecté à cet ordinateur.";
+  let attempt = 0, retryTimer = null;
+  const retryBtn = document.createElement("button");
+  retryBtn.textContent = "Réessayer la liaison"; retryBtn.hidden = true; retryBtn.className = "small";
+  st.after(retryBtn);
+  const teardown = () => { try { if (conn) conn.close(); } catch (e) { /* ignore */ } try { if (peer) peer.destroy(); } catch (e) { /* ignore */ } conn = null; peer = null; };
+  const fail = (msg, auto = true) => {
+    st.innerHTML = msg; retryBtn.hidden = false;
+    if (auto && attempt < 5 && !closed) { clearTimeout(retryTimer); retryTimer = setTimeout(() => connect(), 3000); st.innerHTML += `<br><small>Nouvel essai automatique… (${attempt}/5)</small>`; }
+  };
+  function connect() {
+    if (closed) return;
+    attempt++; teardown(); retryBtn.hidden = true;
+    st.textContent = "Connexion à l'ordinateur…";
+    peer = new window.Peer(undefined, peerOptions());
+    peer.on("disconnected", () => { try { if (peer && !peer.destroyed) peer.reconnect(); } catch (e) { /* ignore */ } });
+    peer.on("error", (e) => {
+      if (e.type === "peer-unavailable") fail("Ordinateur introuvable : l'écran du PC doit afficher le QR code (mode « Téléphone »). Si la page du PC a été rechargée, rescannez le nouveau QR code.", false);
+      else fail(`⚠ Liaison impossible (${e.type}) : le téléphone n'atteint pas le service de mise en relation. Changez de réseau (Wi-Fi ↔ données mobiles) puis réessayez.`);
     });
-  });
+    peer.on("open", () => {
+      conn = peer.connect(id, { reliable: true, serialization: "json" });
+      conn.on("open", () => { attempt = 0; clearTimeout(waiting); st.textContent = "✅ Connecté à l'ordinateur."; retryBtn.hidden = true; btnValid.disabled = false; conn.send({ type: "hello" }); });
+      conn.on("close", () => { if (!closed) fail("Connexion perdue avec l'ordinateur."); });
+      conn.on("data", (m) => {
+        if (m.type === "info") info.textContent = `Question ${m.q}/${m.n} — ${m.stable}/${m.total} lus${m.missing ? `, ${m.missing} manquant(s)` : ""}${m.validated ? " (déjà validée)" : ""}`;
+        else if (m.type === "refused") { info.textContent = "⚠ " + m.why; if (navigator.vibrate) navigator.vibrate(200); }
+        else if (m.type === "busy") st.textContent = "Un autre téléphone est déjà connecté à cet ordinateur.";
+      });
+    });
+  }
+  retryBtn.onclick = () => { attempt = 0; connect(); };
+  connect();
 
-  btnValid.disabled = true;
-  btnValid.onclick = () => { if (conn && conn.open) conn.send({ type: "validate" }); };
+  btnValid.onclick = () => { if (conn && conn.open) conn.send({ type: "validate" }); else info.textContent = "⚠ Pas connecté à l'ordinateur : validez depuis le PC ou appuyez sur « Réessayer la liaison »."; };
   btnStart.onclick = async () => {
     btnStart.disabled = true;
     cam.textContent = "Ouverture de la caméra… (acceptez l'autorisation si le téléphone la demande)";
@@ -73,7 +92,7 @@ export function viewPhone(id, $app, toast) {
   };
 
   return () => {
-    closed = true; clearTimeout(waiting);
+    closed = true; clearTimeout(waiting); clearTimeout(retryTimer);
     try { if (scanner) scanner.stop(); } catch (e) { /* ignore */ }
     try { if (wake) wake.release(); } catch (e) { /* ignore */ }
     try { if (conn) conn.close(); if (peer) peer.destroy(); } catch (e) { /* ignore */ }
