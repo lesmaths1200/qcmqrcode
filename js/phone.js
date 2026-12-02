@@ -46,9 +46,10 @@ export function viewPhone(id, $app, toast) {
     peer.on("disconnected", () => { try { if (peer && !peer.destroyed) peer.reconnect(); } catch (e) { /* ignore */ } });
     peer.on("error", (e) => {
       if (e.type === "peer-unavailable") fail("Ordinateur introuvable : l'écran du PC doit afficher le QR code (mode « Téléphone »). Si la page du PC a été rechargée, rescannez le nouveau QR code.", false);
-      else fail(`⚠ Liaison impossible (${e.type}) : le téléphone n'atteint pas le service de mise en relation. Changez de réseau (Wi-Fi ↔ données mobiles) puis réessayez.`);
+      else fail(`⚠ Liaison impossible (${e.type}) : le téléphone n'atteint pas le service de mise en relation. Changez de réseau (Wi-Fi ↔ données mobiles) puis réessayez.<br><small>Détail : ${esc(e.message || e.type)} · navigateur : ${esc(navigator.userAgent.replace(/^Mozilla\/5.0 /, "").slice(0, 70))}</small>`);
     });
-    peer.on("open", () => {
+    peer.on("open", (pid) => {
+      st.textContent = "Téléphone enregistré (" + pid.slice(0, 8) + "…), recherche de l'ordinateur…";
       conn = peer.connect(id, { reliable: true, serialization: "json" });
       conn.on("open", () => { attempt = 0; clearTimeout(waiting); st.textContent = "✅ Connecté à l'ordinateur."; retryBtn.hidden = true; btnValid.disabled = false; conn.send({ type: "hello" }); });
       conn.on("close", () => { if (!closed) fail("Connexion perdue avec l'ordinateur."); });
