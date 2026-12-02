@@ -1,4 +1,4 @@
-# QCM QR
+# QCM - QR code
 
 Quiz collectif pour la classe : chaque élève tourne sa pancarte QR (0° = A, 90° = B, 180° = C, 270° = D),
 l'enseignant photographie la classe, l'application lit les QR codes et leur orientation.

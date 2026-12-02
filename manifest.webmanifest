@@ -1,6 +1,6 @@
 {
-  "name": "QCM QR",
-  "short_name": "QCM QR",
+  "name": "QCM - QR code",
+  "short_name": "QCM - QR code",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
