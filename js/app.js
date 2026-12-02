@@ -1,0 +1,519 @@
+import { LETTERS, parseNames, addStudents, interpretDetections, resolveStudent, unresolvedDuplicates,
+  computeScores, resultsCSV, Stabilizer, newId } from "./logic.js";
+import * as db from "./store.js";
+import { readImageData, toWorkCanvas, drawOverlay, COLORS, LiveScanner } from "./scan.js";
+import { pancartesHTML } from "./pancarte.js";
+
+const $app = document.getElementById("app");
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmtDate = (iso) => new Date(iso).toLocaleDateString("fr-CH", { day: "2-digit", month: "2-digit", year: "numeric" });
+let toastTimer;
+function toast(msg, bad) {
+  let t = document.getElementById("toast");
+  if (!t) { t = document.createElement("div"); t.id = "toast"; document.body.appendChild(t); }
+  t.textContent = msg; t.className = "show" + (bad ? " bad" : "");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.className = ""), 3500);
+}
+function download(name, blob) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+}
+const nameOf = (cls, num) => (cls.students.find((s) => s.num === num) || {}).name || "n° " + num;
+
+/* ================= routeur ================= */
+let cleanup = null;
+async function route() {
+  if (cleanup) { try { cleanup(); } catch (e) { /* ignore */ } cleanup = null; }
+  document.body.dataset.print = "";
+  const [, view, id] = location.hash.split("/");
+  try {
+    if (view === "classe") await viewClass(id);
+    else if (view === "pancartes") await viewSigns(id);
+    else if (view === "quiz") await viewQuiz(id);
+    else if (view === "session") await viewSession(id);
+    else if (view === "resultats") await viewResults(id);
+    else if (view === "donnees") await viewData();
+    else await viewHome();
+  } catch (e) {
+    console.error(e);
+    $app.innerHTML = `<div class="card"><h2>Erreur</h2><p>${esc(e.message)}</p><a class="btn" href="#/">Accueil</a></div>`;
+  }
+  window.scrollTo(0, 0);
+}
+window.addEventListener("hashchange", route);
+
+/* ================= accueil ================= */
+async function viewHome() {
+  const classes = await db.getAll("classes"), quizzes = await db.getAll("quizzes");
+  quizzes.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const cname = (id) => (classes.find((c) => c.id === id) || {}).name || "(classe supprimée)";
+  const stLabel = { draft: "brouillon", in_progress: "en cours", completed: "terminé" };
+  $app.innerHTML = `
+    <div class="card">
+      <h2>Classes</h2>
+      ${classes.length ? `<ul class="list">${classes.map((c) => `<li><a href="#/classe/${c.id}"><b>${esc(c.name)}</b> <span class="muted">${c.students.length} élève(s)</span></a></li>`).join("")}</ul>` : `<p class="muted">Aucune classe. Commencez par en créer une.</p>`}
+      <div class="row"><input id="newclass" placeholder="Nom de la classe (ex. 8P-A)"><button class="primary" id="addclass">Créer la classe</button></div>
+    </div>
+    <div class="card">
+      <h2>Quiz</h2>
+      ${quizzes.length ? `<ul class="list">${quizzes.map((q) => `<li><a href="#/quiz/${q.id}"><b>${esc(q.title)}</b> <span class="muted">${esc(cname(q.classId))} · ${q.answers.length} question(s) · ${stLabel[q.status]} · ${fmtDate(q.createdAt)}</span></a></li>`).join("")}</ul>` : `<p class="muted">Aucun quiz.</p>`}
+      <a class="btn primary" href="#/quiz/new" ${classes.length ? "" : 'aria-disabled="true"'}>Nouveau quiz</a>
+    </div>`;
+  document.getElementById("addclass").onclick = async () => {
+    const name = document.getElementById("newclass").value.trim();
+    if (!name) return toast("Donnez un nom à la classe.", true);
+    const c = { id: newId(), name, students: [], nextNum: 1, createdAt: new Date().toISOString() };
+    await db.put("classes", c);
+    location.hash = "#/classe/" + c.id;
+  };
+}
+
+/* ================= classe ================= */
+async function viewClass(id) {
+  const cls = await db.get("classes", id);
+  if (!cls) return (location.hash = "#/");
+  const render = () => {
+    $app.innerHTML = `
+      <p><a href="#/">← Accueil</a></p>
+      <div class="card">
+        <h2>Classe : <input id="cname" value="${esc(cls.name)}" class="inline"></h2>
+        <p class="hint">Les prénoms restent <b>uniquement dans ce navigateur</b>. Les pancartes ne portent qu'un numéro.</p>
+        <table><thead><tr><th>N°</th><th>Prénom</th><th></th></tr></thead><tbody>
+          ${cls.students.map((s) => `<tr><td>${s.num}</td><td><input class="inline name" data-num="${s.num}" value="${esc(s.name)}"></td><td><button class="small del" data-num="${s.num}">Supprimer</button></td></tr>`).join("") || `<tr><td colspan="3" class="muted">Aucun élève.</td></tr>`}
+        </tbody></table>
+      </div>
+      <div class="card">
+        <h2>Ajouter des élèves</h2>
+        <p class="hint">Collez une liste de prénoms, un par ligne. Chaque élève reçoit le numéro suivant ; un numéro n'est jamais réattribué.</p>
+        <textarea id="paste" rows="5" placeholder="Léa&#10;Noah&#10;Emma"></textarea>
+        <div class="row"><button class="primary" id="addnames">Ajouter</button></div>
+      </div>
+      <div class="card">
+        <a class="btn primary" href="#/pancartes/${cls.id}">Pancartes et liste à imprimer</a>
+        <button id="delclass" class="danger">Supprimer la classe</button>
+      </div>`;
+    const save = async () => { await db.put("classes", cls); };
+    document.getElementById("cname").onchange = async (e) => { cls.name = e.target.value.trim() || cls.name; await save(); toast("Nom enregistré."); };
+    document.getElementById("addnames").onclick = async () => {
+      const names = parseNames(document.getElementById("paste").value);
+      if (!names.length) return toast("Aucun prénom à ajouter.", true);
+      addStudents(cls, names); await save(); render(); toast(names.length + " élève(s) ajouté(s).");
+    };
+    $app.querySelectorAll("input.name").forEach((inp) => (inp.onchange = async () => {
+      const s = cls.students.find((x) => x.num === +inp.dataset.num);
+      s.name = inp.value.trim() || s.name; await save(); toast("Prénom enregistré.");
+    }));
+    $app.querySelectorAll("button.del").forEach((b) => (b.onclick = async () => {
+      const s = cls.students.find((x) => x.num === +b.dataset.num);
+      if (!confirm(`Supprimer ${s.name} (n° ${s.num}) ? Ses réponses dans les quiz existants seront conservées mais plus affichées.`)) return;
+      cls.students = cls.students.filter((x) => x !== s); await save(); render();
+    }));
+    document.getElementById("delclass").onclick = async () => {
+      if (!confirm(`Supprimer la classe « ${cls.name} » et tous ses quiz ? Cette action est définitive.`)) return;
+      for (const q of (await db.getAll("quizzes")).filter((q) => q.classId === cls.id)) await db.del("quizzes", q.id);
+      await db.del("classes", cls.id); location.hash = "#/";
+    };
+  };
+  render();
+}
+
+/* ================= pancartes ================= */
+async function viewSigns(id) {
+  const cls = await db.get("classes", id);
+  if (!cls) return (location.hash = "#/");
+  $app.innerHTML = `
+    <p class="noprint"><a href="#/classe/${cls.id}">← ${esc(cls.name)}</a></p>
+    <div class="card noprint">
+      <h2>Pancartes — ${esc(cls.name)}</h2>
+      <p>${cls.students.length} pancarte(s), numéros ${cls.students.map((s) => s.num).join(", ") || "—"}. Imprimez à 100 %, papier blanc mat, puis découpez.</p>
+      <div class="row">
+        <label>Format <select id="layout"><option value="2">Grand (2 par page)</option><option value="4">Moyen (4 par page)</option></select></label>
+        <button class="primary" id="printsigns">Imprimer les pancartes</button>
+        <button id="printlist">Imprimer la liste n° ↔ prénom</button>
+      </div>
+      <p class="hint">La liste de correspondance est pour vous seul(e) : ne la distribuez pas.</p>
+    </div>
+    <div id="sheet" class="printsheet"></div>
+    <div class="printlist card"><h2>${esc(cls.name)} — correspondance (confidentiel)</h2>
+      <table><thead><tr><th>N°</th><th>Prénom</th></tr></thead><tbody>${cls.students.map((s) => `<tr><td>${s.num}</td><td>${esc(s.name)}</td></tr>`).join("")}</tbody></table></div>`;
+  const draw = () => { document.getElementById("sheet").innerHTML = pancartesHTML(cls.students.map((s) => s.num), +document.getElementById("layout").value); };
+  document.getElementById("layout").onchange = draw; draw();
+  document.getElementById("printsigns").onclick = () => { document.body.dataset.print = "sheet"; window.print(); };
+  document.getElementById("printlist").onclick = () => { document.body.dataset.print = "list"; window.print(); };
+}
+
+/* ================= quiz : création / aperçu ================= */
+async function viewQuiz(id) {
+  const classes = await db.getAll("classes");
+  let quiz;
+  if (id === "new") {
+    if (!classes.length) return (location.hash = "#/");
+    quiz = { id: newId(), title: "", classId: classes[0].id, createdAt: new Date().toISOString(), status: "draft", answers: Array(5).fill("A"), responses: {}, validated: {}, isNew: true };
+  } else {
+    quiz = await db.get("quizzes", id);
+    if (!quiz) return (location.hash = "#/");
+  }
+  const locked = Object.keys(quiz.validated || {}).length > 0;
+  const render = () => {
+    $app.innerHTML = `
+      <p><a href="#/">← Accueil</a></p>
+      <div class="card">
+        <h2>${quiz.isNew ? "Nouveau quiz" : "Quiz"}</h2>
+        <div class="row">
+          <label style="flex:1">Titre <input id="title" value="${esc(quiz.title)}" placeholder="Ex. Fractions — contrôle 1"></label>
+          <label>Classe <select id="cls" ${locked ? "disabled" : ""}>${classes.map((c) => `<option value="${c.id}" ${c.id === quiz.classId ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></label>
+          <label>Questions <input id="nq" type="number" min="1" max="60" value="${quiz.answers.length}" style="width:5rem"></label>
+        </div>
+        <h3>Corrigé</h3>
+        <div class="key">${quiz.answers.map((a, i) => `<div class="keyrow"><span>Q${i + 1}</span>${LETTERS.map((l) => `<button class="seg ${l === a ? "on" : ""}" data-q="${i}" data-l="${l}">${l}</button>`).join("")}</div>`).join("")}</div>
+        ${locked ? `<p class="hint">Des questions sont déjà validées : modifier le corrigé recalcule les scores.</p>` : ""}
+        <div class="row"><button class="primary" id="save">${quiz.isNew ? "Créer le quiz" : "Enregistrer"}</button></div>
+      </div>
+      ${quiz.isNew ? "" : `<div class="card">
+        <a class="btn primary" href="#/session/${quiz.id}">${quiz.status === "completed" ? "Rouvrir la collecte" : locked ? "Reprendre le quiz" : "Démarrer le quiz"}</a>
+        <a class="btn" href="#/resultats/${quiz.id}">Résultats</a>
+        <button class="danger" id="delquiz">Supprimer</button>
+      </div>`}`;
+    document.getElementById("title").oninput = (e) => (quiz.title = e.target.value);
+    document.getElementById("cls").onchange = (e) => (quiz.classId = e.target.value);
+    document.getElementById("nq").onchange = (e) => {
+      let n = Math.max(1, Math.min(60, +e.target.value || 1));
+      if (n < quiz.answers.length && locked && !confirm("Réduire le nombre de questions supprime les réponses des dernières questions. Continuer ?")) return render();
+      while (quiz.answers.length < n) quiz.answers.push("A");
+      if (n < quiz.answers.length) { quiz.answers.length = n; for (const k of Object.keys(quiz.validated)) if (+k >= n) { delete quiz.validated[k]; delete quiz.responses[k]; } }
+      render();
+    };
+    $app.querySelectorAll(".seg").forEach((b) => (b.onclick = () => { quiz.answers[+b.dataset.q] = b.dataset.l; render(); }));
+    document.getElementById("save").onclick = async () => {
+      quiz.title = quiz.title.trim();
+      if (!quiz.title) return toast("Donnez un titre au quiz.", true);
+      delete quiz.isNew; await db.put("quizzes", quiz); toast("Quiz enregistré.");
+      if (location.hash !== "#/quiz/" + quiz.id) location.hash = "#/quiz/" + quiz.id; else route();
+    };
+    const dq = document.getElementById("delquiz");
+    if (dq) dq.onclick = async () => { if (confirm(`Supprimer le quiz « ${quiz.title} » et ses résultats ? Cette action est définitive.`)) { await db.del("quizzes", quiz.id); location.hash = "#/"; } };
+  };
+  render();
+}
+
+/* ================= session de collecte ================= */
+async function viewSession(id) {
+  const quiz = await db.get("quizzes", id);
+  if (!quiz) return (location.hash = "#/");
+  const cls = await db.get("classes", quiz.classId);
+  if (!cls) { $app.innerHTML = `<div class="card"><p>La classe de ce quiz n'existe plus.</p><a class="btn" href="#/">Accueil</a></div>`; return; }
+  if (quiz.status === "draft") { quiz.status = "in_progress"; await db.put("quizzes", quiz); }
+  const roster = new Set(cls.students.map((s) => s.num));
+
+  const S = {
+    q: Math.max(0, quiz.answers.findIndex((_, i) => !quiz.validated[i])),
+    reads: new Map(), manual: {}, unknown: [], mirrored: [],
+    mode: "photo", live: null, stab: new Stabilizer(5, 3), auto: false, lastCanvas: null, dirty: false,
+  };
+  if (S.q < 0) S.q = 0;
+  if (quiz.answers.every((_, i) => quiz.validated[i])) S.q = quiz.answers.length - 1;
+
+  const stopLive = () => { if (S.live) { S.live.stop(); S.live = null; } };
+  cleanup = stopLive;
+
+  function loadQuestion(q) {
+    stopLive(); S.q = q; S.reads = new Map(); S.manual = {}; S.unknown = []; S.mirrored = []; S.mode = "photo"; S.stab.reset(); S.lastCanvas = null; S.dirty = false;
+    const stored = quiz.responses[q];
+    if (quiz.validated[q] && stored) {
+      for (const s of cls.students) {
+        const r = stored[s.num];
+        if (!r) continue;
+        if (r.status === "detected") S.reads.set(s.num, { num: s.num, state: "ok", answer: r.answer, angle: 0 });
+        else if (r.status === "manual") S.manual[s.num] = r.answer;
+        else if (r.status === "absent") S.manual[s.num] = "absent";
+        else S.manual[s.num] = "none";
+      }
+    }
+    render();
+  }
+
+  function finals() { return cls.students.map((s) => ({ s, f: resolveStudent(s.num, S.reads, S.manual) })); }
+
+  function render() {
+    const q = S.q, n = quiz.answers.length, validated = !!quiz.validated[q];
+    $app.innerHTML = `
+      <p class="muted"><a href="#/quiz/${quiz.id}">← ${esc(quiz.title)}</a> · ${esc(cls.name)}</p>
+      <div class="qnav">${quiz.answers.map((_, i) => `<button class="chip ${i === q ? "cur" : ""} ${quiz.validated[i] ? "done" : ""}" data-q="${i}">${i + 1}${quiz.validated[i] ? "✓" : ""}</button>`).join("")}</div>
+      <div class="card">
+        <h2>Question ${q + 1} / ${n} ${validated ? '<span class="badge ok">validée</span>' : ""}</h2>
+        ${validated ? `<p class="hint">Cette question est déjà validée. Modifier puis re-valider remplace les réponses enregistrées et recalcule les scores.</p>` : ""}
+        <div class="row">
+          <button id="m-photo" class="${S.mode === "photo" ? "primary" : ""}">📷 Photo</button>
+          <button id="m-live" class="${S.mode === "live" ? "primary" : ""}">🎥 Direct</button>
+          ${S.mode === "photo" ? `<label class="filebtn">Prendre / choisir une photo<input id="file" type="file" accept="image/*"></label>` : ""}
+        </div>
+        ${S.mode === "live" ? `<label class="check"><input type="checkbox" id="auto" ${S.auto ? "checked" : ""}> Validation automatique quand tous les élèves non absents sont lus et stables 2 s</label>` : ""}
+        <div id="status" class="status"></div>
+        <div class="canvaswrap" id="vwrap" ${S.mode === "photo" && !S.lastCanvas ? "hidden" : ""}><video id="video" playsinline muted hidden></video><canvas id="view"></canvas></div>
+        <div class="legend"><span><i style="background:#1a9850"></i>lu (stable)</span><span><i style="background:#f59e0b"></i>instable / incertain</span><span><i style="background:#dc2626"></i>doublon / inconnu</span><span><i style="background:#9ca3af"></i>reflet ignoré</span></div>
+      </div>
+      <div class="card">
+        <h3>Élèves <span id="count" class="muted"></span></h3>
+        <div id="anomalies"></div>
+        <table id="rows"><thead><tr><th>N°</th><th>Élève</th><th>Lu</th><th>Réponse retenue</th></tr></thead><tbody>
+          ${cls.students.map((s) => `<tr data-num="${s.num}"><td>${s.num}</td><td>${esc(s.name)}</td><td class="read"></td><td><select data-num="${s.num}">
+              <option value="">auto</option>${LETTERS.map((l) => `<option value="${l}">${l}</option>`).join("")}<option value="absent">absent(e)</option><option value="none">non détecté(e)</option></select></td></tr>`).join("")}
+        </tbody></table>
+        <div class="row stickybar">
+          <button class="primary big" id="validate">${validated ? "Re-valider la question" : "Valider la question"}</button>
+          ${q < n - 1 ? `<button id="skip">Question suivante →</button>` : `<a class="btn" href="#/resultats/${quiz.id}">Résultats</a>`}
+        </div>
+      </div>
+      <div class="card"><h3>Classement actuel</h3><div id="board"></div></div>`;
+    // état des sélecteurs
+    $app.querySelectorAll("#rows select").forEach((sel) => {
+      sel.value = S.manual[+sel.dataset.num] || "";
+      sel.onchange = () => { if (sel.value) S.manual[+sel.dataset.num] = sel.value; else delete S.manual[+sel.dataset.num]; S.dirty = true; updateRows(); };
+    });
+    $app.querySelectorAll(".qnav .chip").forEach((b) => (b.onclick = () => {
+      if (S.dirty && !confirm("Les réponses non validées de cette question seront perdues. Continuer ?")) return;
+      loadQuestion(+b.dataset.q);
+    }));
+    document.getElementById("m-photo").onclick = () => { if (S.mode !== "photo") { stopLive(); S.mode = "photo"; render(); } };
+    document.getElementById("m-live").onclick = () => startLive();
+    const f = document.getElementById("file");
+    if (f) f.onchange = onFile;
+    const au = document.getElementById("auto"); if (au) au.onchange = () => (S.auto = au.checked);
+    document.getElementById("validate").onclick = () => validate(false);
+    const sk = document.getElementById("skip");
+    if (sk) sk.onclick = () => { if (S.dirty && !confirm("Les réponses non validées de cette question seront perdues. Continuer ?")) return; loadQuestion(q + 1); };
+    if (S.lastCanvas && S.mode === "photo") paintStill();
+    updateRows(); updateBoard();
+  }
+
+  function readLabel(num) {
+    const r = S.reads.get(num);
+    if (!r) return '<span class="muted">non vu</span>';
+    if (r.state === "ok") return `<b>${r.answer}</b>`;
+    if (r.state === "doublon") return '<span class="ko">doublon</span>';
+    return '<span class="warn">incertain</span>';
+  }
+  function updateRows() {
+    let ok = 0, abs = 0;
+    for (const { s, f } of finals()) {
+      const tr = $app.querySelector(`#rows tr[data-num="${s.num}"]`);
+      if (!tr) continue;
+      tr.querySelector(".read").innerHTML = readLabel(s.num);
+      tr.className = f.status === "absent" ? "absent" : f.answer ? "" : "missing";
+      if (f.answer) ok++; if (f.status === "absent") abs++;
+      const sel = tr.querySelector("select");
+      if (document.activeElement !== sel) sel.value = S.manual[s.num] || "";
+      tr.querySelector(".read").title = f.status === "manual" ? "saisie manuelle" : "";
+    }
+    const total = cls.students.length;
+    document.getElementById("count").textContent = `— ${ok}/${total} réponses, ${abs} absent(s), ${total - ok - abs} manquant(s)`;
+    const an = [];
+    if (S.unknown.length) an.push(`<p class="warn">⚠ ${S.unknown.length} QR code(s) inconnu(s) ignoré(s) (${S.unknown.map((u) => esc(u.num ? "n° " + u.num : u.text.slice(0, 20))).join(", ")}).</p>`);
+    if (S.mirrored.length) an.push(`<p class="muted">Reflet(s) en miroir ignoré(s) : ${S.mirrored.map((m) => "n° " + m.num).join(", ")}.</p>`);
+    const dups = unresolvedDuplicates(cls.students, S.reads, S.manual);
+    if (dups.length) an.push(`<p class="ko">⛔ Doublon : ${dups.map((s) => esc(s.name)).join(", ")} — choisissez la réponse à la main (ou absent / non détecté) pour pouvoir valider.</p>`);
+    document.getElementById("anomalies").innerHTML = an.join("");
+  }
+  function updateBoard() {
+    const rows = computeScores(quiz, cls.students);
+    const done = Object.keys(quiz.validated).length;
+    document.getElementById("board").innerHTML = done
+      ? `<table><tbody>${rows.slice(0, 8).map((r) => `<tr><td>${r.rank}</td><td>${esc(r.name)}</td><td><b>${r.score}</b> / ${done}</td></tr>`).join("")}</tbody></table><a href="#/resultats/${quiz.id}">Classement complet →</a>`
+      : '<p class="muted">Apparaît dès la première question validée.</p>';
+  }
+
+  /* ---- photo ---- */
+  function paintStill() {
+    const view = document.getElementById("view"), c = S.lastCanvas;
+    view.width = c.width; view.height = c.height;
+    view.getContext("2d").drawImage(c, 0, 0);
+    drawOverlay(view, overlayItems(S.stillStable));
+  }
+  function overlayItems(stableMap) {
+    const items = [];
+    for (const r of S.reads.values()) {
+      const stable = stableMap ? stableMap.has(r.num) : r.state === "ok";
+      items.push({ pos: r.pos, color: r.state === "doublon" ? COLORS.doublon : stable && r.state === "ok" ? COLORS.stable : COLORS.instable,
+        label: `${r.num}${r.answer ? " → " + r.answer : r.state === "doublon" ? " ✗" : " ?"}` });
+    }
+    S.unknown.forEach((u) => items.push({ pos: u.pos, color: COLORS.inconnu, label: u.num ? "n°" + u.num + "?" : "?" }));
+    S.mirrored.forEach((m) => items.push({ pos: m.pos, color: COLORS.miroir, label: "reflet" }));
+    return items;
+  }
+  async function onFile(ev) {
+    const file = ev.target.files[0]; if (!file) return;
+    const st = document.getElementById("status"); st.textContent = "Analyse en cours…";
+    try {
+      const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+      const c = toWorkCanvas(bmp, bmp.width, bmp.height, 2800);
+      const img = c.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, c.width, c.height);
+      const t0 = performance.now();
+      const raw = await readImageData(img);
+      const it = interpretDetections(raw, roster);
+      S.reads = it.reads; S.unknown = it.unknown; S.mirrored = it.mirrored; S.lastCanvas = c; S.stillStable = null; S.dirty = true;
+      document.getElementById("vwrap").hidden = false;
+      paintStill(); updateRows();
+      const okN = [...S.reads.values()].filter((r) => r.state === "ok").length;
+      st.textContent = `${raw.length} QR code(s) détecté(s), ${okN} réponse(s) lue(s) — ${Math.round(performance.now() - t0)} ms.`;
+    } catch (e) { console.error(e); st.textContent = "Photo illisible : " + e.message; }
+    ev.target.value = "";
+  }
+
+  /* ---- direct ---- */
+  async function startLive() {
+    stopLive(); S.mode = "live"; S.stab.reset(); S.lastCanvas = null; render();
+    const st = document.getElementById("status");
+    st.textContent = "Ouverture de la caméra…";
+    const video = document.getElementById("video"), view = document.getElementById("view");
+    document.getElementById("vwrap").hidden = false;
+    let lastUi = 0;
+    S.live = new LiveScanner(video, view, (raw, canvas, stats) => {
+      const it = interpretDetections(raw, roster);
+      const scan = new Map();
+      for (const [num, r] of it.reads) scan.set(num, r.state === "ok" ? r.answer : null);
+      const stable = S.stab.update(scan);
+      // les réponses stables alimentent le brouillon ; les autres restent « instables »
+      const reads = new Map();
+      for (const [num, r] of it.reads) {
+        if (r.state === "ok" && stable.get(num) === r.answer) reads.set(num, r);
+        else if (r.state === "ok") reads.set(num, { ...r, state: "incertain", answer: null });
+        else reads.set(num, r);
+      }
+      for (const [num, ans] of stable) if (!reads.has(num) || reads.get(num).state !== "ok") {
+        const old = S.reads.get(num);
+        if (old && old.state === "ok" && old.answer === ans && !reads.has(num)) reads.set(num, { ...old, pos: null }); // lu récemment, momentanément caché
+      }
+      S.reads = reads; S.unknown = it.unknown; S.mirrored = it.mirrored; S.dirty = true;
+      drawOverlay(canvas, overlayItems(stable));
+      const now = performance.now();
+      if (now - lastUi > 300) {
+        lastUi = now; updateRows();
+        document.getElementById("status").textContent = `Direct — ${stats.fps.toFixed(1)} analyses/s · ${stable.size} lecture(s) stable(s) sur ${cls.students.length}`;
+      }
+      if (S.auto && S.live) autoCheck();
+    });
+    try { await S.live.start(); } catch (e) {
+      S.mode = "photo"; stopLive(); render();
+      document.getElementById("status").textContent = "Caméra impossible : " + (e.message || e.name) + ". Utilisez le mode Photo.";
+    }
+  }
+  function autoCheck() {
+    const fin = finals();
+    const need = fin.filter(({ f }) => f.status !== "absent");
+    const ready = need.length > 0 && need.every(({ f }) => f.answer) && unresolvedDuplicates(cls.students, S.reads, S.manual).length === 0;
+    if (ready && S.stab.stableForMs() >= 2000) validate(true);
+  }
+
+  /* ---- validation ---- */
+  async function validate(auto) {
+    const dups = unresolvedDuplicates(cls.students, S.reads, S.manual);
+    if (dups.length) return toast("Résolvez les doublons avant de valider.", true);
+    const fin = finals();
+    const missing = fin.filter(({ f }) => f.status === "not_detected").length;
+    if (!auto && missing && !confirm(`${missing} élève(s) sans réponse (non détectés). Ils auront 0 point. Valider quand même ?`)) return;
+    if (!auto && quiz.validated[S.q] && !S.dirty && !confirm("Cette question est déjà validée. La remplacer ?")) return;
+    const resp = {};
+    for (const { s, f } of fin) resp[s.num] = { answer: f.answer, status: f.status };
+    quiz.responses[S.q] = resp; quiz.validated[S.q] = true;
+    quiz.status = quiz.answers.every((_, i) => quiz.validated[i]) ? "completed" : "in_progress";
+    await db.put("quizzes", quiz);
+    stopLive(); S.dirty = false;
+    const next = quiz.answers.findIndex((_, i) => !quiz.validated[i]);
+    toast(`Question ${S.q + 1} validée.`);
+    if (next >= 0) loadQuestion(next);
+    else location.hash = "#/resultats/" + quiz.id;
+  }
+
+  loadQuestion(S.q);
+}
+
+/* ================= résultats ================= */
+async function viewResults(id) {
+  const quiz = await db.get("quizzes", id);
+  if (!quiz) return (location.hash = "#/");
+  const cls = (await db.get("classes", quiz.classId)) || { name: "(classe supprimée)", students: [] };
+  // élèves supprimés : on les retrouve via les réponses
+  const known = new Set(cls.students.map((s) => s.num));
+  const students = [...cls.students];
+  for (const r of Object.values(quiz.responses)) for (const num of Object.keys(r)) if (!known.has(+num)) { known.add(+num); students.push({ num: +num, name: "n° " + num + " (supprimé)" }); }
+  const rows = computeScores(quiz, students);
+  const done = Object.keys(quiz.validated).length, n = quiz.answers.length;
+  let hide = false;
+  const render = () => {
+    $app.innerHTML = `
+      <p class="noprint"><a href="#/quiz/${quiz.id}">← ${esc(quiz.title)}</a></p>
+      <div class="card" id="board">
+        <h2>${esc(quiz.title)} — classement</h2>
+        <p class="muted">${esc(cls.name)} · ${done}/${n} question(s) validée(s) · score maximum : ${done}</p>
+        <table class="rank"><thead><tr><th>Rang</th><th>Élève</th><th>Score</th></tr></thead><tbody>
+          ${rows.map((r) => `<tr class="${r.rank <= 3 ? "top" + r.rank : ""}"><td>${r.rank}${rows.filter((o) => o.rank === r.rank).length > 1 ? " <small>ex æquo</small>" : ""}</td><td>${hide ? "n° " + r.num : esc(r.name)}</td><td><b>${r.score}</b> / ${done}</td></tr>`).join("") || `<tr><td colspan="3">Aucun élève.</td></tr>`}
+        </tbody></table>
+        <div class="row noprint">
+          <label class="check"><input type="checkbox" id="hide" ${hide ? "checked" : ""}> Masquer les prénoms (afficher les numéros)</label>
+          <button id="full">Plein écran</button>
+        </div>
+      </div>
+      <div class="card">
+        <h3>Détail par question</h3>
+        <div class="scroll"><table class="detail"><thead><tr><th>Élève</th>${quiz.answers.map((a, i) => `<th>Q${i + 1}<br><small>${a}</small></th>`).join("")}</tr></thead><tbody>
+          ${[...rows].sort((a, b) => a.num - b.num).map((r) => `<tr><td>${hide ? "n° " + r.num : esc(r.name)}</td>${r.perQ.map((p) => {
+            if (p.status === "pending") return '<td class="muted">·</td>';
+            if (p.status === "absent") return '<td class="muted" title="absent">abs</td>';
+            if (p.answer == null) return '<td class="ko" title="non détecté">?</td>';
+            return `<td class="${p.correct ? "ok" : "ko"}">${p.answer}${p.status === "manual" ? '<sup title="saisie manuelle">*</sup>' : ""}</td>`;
+          }).join("")}</tr>`).join("")}
+        </tbody></table></div>
+        <p class="hint">* = réponse saisie ou corrigée à la main · ? = non détecté · abs = absent</p>
+      </div>
+      <div class="card noprint">
+        <button class="primary" id="csv">Exporter en CSV (Excel)</button>
+        <a class="btn" href="#/session/${quiz.id}">Retour à la collecte</a>
+        ${quiz.status !== "completed" && done === n ? "" : ""}
+      </div>`;
+    document.getElementById("hide").onchange = (e) => { hide = e.target.checked; render(); };
+    document.getElementById("full").onclick = () => { const el = document.getElementById("board"); (el.requestFullscreen || el.webkitRequestFullscreen || (() => toast("Plein écran indisponible ici.", true))).call(el); };
+    document.getElementById("csv").onclick = () => {
+      const csv = resultsCSV(quiz, cls.name, rows, new Date(quiz.createdAt).toISOString().slice(0, 10));
+      download(`resultats-${quiz.title.replace(/[^\w\-]+/g, "_") || "quiz"}.csv`, new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    };
+  };
+  render();
+}
+
+/* ================= données ================= */
+async function viewData() {
+  const classes = await db.getAll("classes"), quizzes = await db.getAll("quizzes");
+  const persisted = navigator.storage && navigator.storage.persisted ? await navigator.storage.persisted() : false;
+  $app.innerHTML = `
+    <p><a href="#/">← Accueil</a></p>
+    <div class="card">
+      <h2>Sauvegarde et données</h2>
+      <p>${classes.length} classe(s), ${quizzes.length} quiz.</p>
+      <p class="hint">Les données sont stockées <b>uniquement dans ce navigateur</b>, sur cet appareil. Elles peuvent être perdues si vous effacez les données du site ou changez d'appareil : exportez régulièrement une sauvegarde. ${persisted ? "Le stockage est marqué « persistant »." : ""}</p>
+      <div class="row">
+        <button class="primary" id="exp">Exporter une sauvegarde (JSON)</button>
+        <label class="filebtn">Restaurer une sauvegarde<input id="imp" type="file" accept="application/json,.json"></label>
+      </div>
+      <p class="hint">La sauvegarde contient les prénoms : conservez-la en lieu sûr.</p>
+      <div class="row"><button class="danger" id="wipe">Tout effacer</button></div>
+      <p class="muted"><a href="poc.html">Page de test d'orientation</a></p>
+    </div>`;
+  document.getElementById("exp").onclick = async () => {
+    download(`qcmqr-sauvegarde-${new Date().toISOString().slice(0, 10)}.json`, new Blob([JSON.stringify(await db.exportAll())], { type: "application/json" }));
+  };
+  document.getElementById("imp").onchange = async (e) => {
+    try {
+      const data = JSON.parse(await e.target.files[0].text());
+      if (!confirm("Restaurer cette sauvegarde ? Les classes et quiz de même identifiant seront remplacés.")) return;
+      await db.importAll(data); toast("Sauvegarde restaurée."); route();
+    } catch (err) { toast(err.message, true); }
+  };
+  document.getElementById("wipe").onclick = async () => {
+    if (confirm("Effacer TOUTES les classes, élèves et quiz de ce navigateur ? Action définitive.") && confirm("Dernière confirmation : tout effacer ?")) { await db.clearAll(); toast("Données effacées."); location.hash = "#/"; route(); }
+  };
+}
+
+db.requestPersistence();
+if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) navigator.serviceWorker.register("sw.js").catch(() => {});
+route();

@@ -4,8 +4,19 @@ Quiz collectif pour la classe : chaque élève tourne sa pancarte QR (0° = A, 9
 l'enseignant photographie la classe, l'application lit les QR codes et leur orientation.
 Cahier des charges complet : voir `docs/cahier_des_charges.md`.
 
-**État : étape 1 (preuve de concept de l'orientation) — voir `docs/RAPPORT_VALIDATION.md`.**
-Seules les pancartes (QR = numéro `QRQC:n`, sans nom) et l'analyse de photo existent ; les classes, quiz et classements viendront ensuite.
+**État : étape 1 (orientation) validée sur iPhone avec 4 pancartes ; étape 2 et V2-06 (scan en direct) implémentées et testées sur images/caméra simulées — pas encore validées en classe réelle.**
+Voir `docs/RAPPORT_VALIDATION.md`.
+
+## Fonctions
+- Classes : prénoms collés (un par ligne), numéro stable par élève (jamais réattribué), conservés **uniquement dans le navigateur** (IndexedDB).
+- Pancartes numérotées à imprimer (QR = `QRQC:n`, sans nom) + liste de correspondance n° ↔ prénom pour l'enseignant.
+- Quiz : titre, nombre de questions libre, corrigé A/B/C/D.
+- Collecte par question : photo **ou** caméra en direct (stabilisation sur 3 lectures identiques parmi 5, validation en un geste ou automatique).
+- Vérification : élèves non lus, orientation incertaine, doublons (bloquent la validation), QR inconnus et reflets en miroir (ignorés), correction manuelle, absent.
+- Classement avec ex æquo, détail par question, masquage des prénoms, plein écran, export CSV (Excel), sauvegarde/restauration JSON.
+- Application installable (PWA) et utilisable hors ligne après la première visite.
+
+Pas encore : contenu riche des questions (images, LaTeX), podium, export .xlsx (voir `docs/cahier_des_charges.md`).
 
 ## Utiliser
 Page web statique (GitHub Pages) : https://lesmaths1200.github.io/qcmqrcode/
@@ -17,7 +28,7 @@ Traitement 100 % local, aucune photo envoyée. Les QR ne contiennent qu'un numé
 
 ## Tests automatiques
 ```
-cd tests && npm install && npm test
+cd tests && npm install && npm test   # logique : scores, rangs, ex æquo, stabilisation…
 ```
 
 ## Bibliothèques copiées dans `vendor/` (fonctionnement hors ligne)

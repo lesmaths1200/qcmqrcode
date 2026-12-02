@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QCM QR – Preuve de concept</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="noprint">
+  <h1>QCM QR <small>test d'orientation — <a href="./" style="color:#9ca3af">retour à l'application</a></small></h1>
+  <nav>
+    <button data-tab="pancartes" class="active">1. Pancartes</button>
+    <button data-tab="analyse">2. Analyse d'une photo</button>
+    <button data-tab="infos">À propos</button>
+  </nav>
+</header>
+
+<main>
+  <!-- ONGLET PANCARTES -->
+  <section id="tab-pancartes" class="tab active">
+    <div class="noprint card">
+      <h2>Générer des pancartes numérotées</h2>
+      <p>Chaque QR code ne contient qu'un <b>numéro</b> (<code>QRQC:1</code>, <code>QRQC:2</code>…).
+         Aucun nom n'est imprimé ni stocké dans ce site : la correspondance numéro ↔ prénom reste chez l'enseignant.</p>
+      <div class="row">
+        <label>Du n° <input id="from" type="number" min="1" max="99" value="1"></label>
+        <label>au n° <input id="to" type="number" min="1" max="99" value="4"></label>
+        <label>Format
+          <select id="layout">
+            <option value="2">Grand (2 par page A4)</option>
+            <option value="4">Moyen (4 par page A4)</option>
+          </select>
+        </label>
+      </div>
+      <div class="row">
+        <button id="btn-gen" class="primary">Générer</button>
+        <button id="btn-print">Imprimer / enregistrer en PDF</button>
+      </div>
+      <p class="hint">Sens de lecture : la lettre qui se trouve <b>en haut</b> quand l'élève tient sa pancarte est sa réponse.
+        Imprimez en 100 % (sans « ajuster à la page »), sur papier blanc mat.</p>
+    </div>
+    <div id="sheet"></div>
+  </section>
+
+  <!-- ONGLET ANALYSE -->
+  <section id="tab-analyse" class="tab noprint">
+    <div class="card">
+      <h2>Analyser une photo</h2>
+      <div class="row">
+        <label class="filebtn primary">📷 Prendre / choisir une photo
+          <input id="file" type="file" accept="image/*">
+        </label>
+        <button id="btn-synth">Test synthétique (25 pancartes)</button>
+      </div>
+      <p class="hint">Tenez les pancartes vers l'appareil, photo en portrait <i>ou</i> en paysage. La photo doit être « à l'endroit »
+        (le haut de la scène vers le haut de l'image).</p>
+      <div id="status" class="status"></div>
+    </div>
+
+    <div class="card" id="result-card" hidden>
+      <div class="canvaswrap"><canvas id="view"></canvas></div>
+      <div class="legend">
+        <span><i style="background:#1a9850"></i>réponse lue</span>
+        <span><i style="background:#f59e0b"></i>orientation incertaine</span>
+        <span><i style="background:#dc2626"></i>inconnu / doublon / miroir</span>
+      </div>
+      <table id="results">
+        <thead><tr><th>N°</th><th>Angle</th><th>Lu</th><th>État</th><th>Réel</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div class="row">
+        <button id="btn-log" class="primary">Ajouter au journal de test</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Journal de test</h2>
+      <p id="log-summary">Aucun essai enregistré.</p>
+      <div class="row">
+        <button id="btn-csv">Exporter CSV</button>
+        <button id="btn-clear">Vider</button>
+      </div>
+      <table id="log"><thead><tr><th>Photo</th><th>N°</th><th>Réel</th><th>Lu</th><th></th></tr></thead><tbody></tbody></table>
+    </div>
+  </section>
+
+  <!-- ONGLET INFOS -->
+  <section id="tab-infos" class="tab noprint">
+    <div class="card">
+      <h2>À propos</h2>
+      <ul>
+        <li>Traitement 100 % local : les photos ne quittent jamais votre appareil.</li>
+        <li>Lecture QR : <a href="https://github.com/Sec-ant/zxing-wasm">zxing-wasm</a> (ZXing-C++), copiée dans ce dépôt.</li>
+        <li>Angle : rotation en degrés dans le sens horaire, mesurée sur la géométrie du QR dans l'image.
+            0° = A, 90° = B, 180° = C, 270° = D. Tolérance : ±<span id="tol"></span>° ; au-delà, la réponse est marquée « incertaine ».</li>
+        <li>Rapport de validation : voir <code>docs/RAPPORT_VALIDATION.md</code> dans le dépôt.</li>
+      </ul>
+    </div>
+  </section>
+</main>
+
+<script src="vendor/qrcode-generator.js"></script>
+<script src="vendor/zxing-reader.iife.js"></script>
+<script src="poc.js"></script>
+</body>
+</html>

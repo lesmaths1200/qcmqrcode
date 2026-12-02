@@ -13,6 +13,19 @@ Constat technique : zxing-wasm (ZXing-C++) renvoie `orientation` = rotation rée
 (en degrés, sens horaire, après correction par la géométrie des trois repères). Un repère asymétrique
 supplémentaire n'est donc **pas nécessaire** dans ces conditions.
 
+## Essais réels (iPhone, pancartes imprimées)
+| Essai | Résultat |
+|---|---|
+| 4 pancartes isolées en A, B, D, C | 4/4 corrects |
+| 4 pancartes dans une pièce, toutes en A, paysage | 4/4 corrects |
+| 4 pancartes dans une pièce, orientations C, C, A, B, portrait (avec un reflet de pancarte dans un miroir) | 4/4 corrects, reflet non compté |
+| Photo d'un écran d'ordinateur (miniature 240×320) | 1/4 lu : pancartes trop petites / écran → non représentatif |
+
+## Étape 2 et V2-06 (tests automatiques)
+- 13 tests unitaires (scores, ex æquo, doublons, miroir, CSV, stabilisation) : OK.
+- Parcours complet dans Chrome (classe de 5, quiz de 3 questions, photo ×2 + caméra en direct simulée, correction manuelle, absent, classement, rechargement, hors ligne) : OK.
+- Validation automatique en direct : déclenchée ~2 s après stabilisation (caméra simulée, 5 pancartes).
+
 ## Non validé (à faire avec de vraies photos)
 - iPhone / iPad en portrait et paysage (orientation EXIF → l'application utilise `imageOrientation: "from-image"`).
 - Pancartes imprimées, éclairage de classe, reflets, flou de bougé.
