@@ -88,7 +88,7 @@ tr.top1 td { background:#fef3c7; } tr.top2 td { background:#f3f4f6; } tr.top3 td
 .printlist { display:none; }
 video[hidden] { display:none; }
 @media print {
-  header, .noprint, .stickybar { display:none !important; }
+  header, .noprint, .stickybar, #toast { display:none !important; }
   body[data-print="sheet"] .printlist, body[data-print="list"] .printsheet { display:none !important; }
   body[data-print="list"] .printlist { display:block !important; }
 }
