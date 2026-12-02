@@ -57,8 +57,8 @@ export function drawOverlay(canvas, items) {
 
 /** Lecture en direct depuis la caméra. onFrame(raw, canvas, stats) est appelé après chaque analyse. */
 export class LiveScanner {
-  constructor(video, canvas, onFrame, maxSide = 1400) {
-    this.video = video; this.canvas = canvas; this.onFrame = onFrame; this.maxSide = maxSide;
+  constructor(video, canvas, onFrame, maxSide = 1920, fast = false) {
+    this.video = video; this.canvas = canvas; this.onFrame = onFrame; this.maxSide = maxSide; this.fast = fast;
     this.running = false; this.stream = null; this.fps = 0;
   }
   async start() {
@@ -81,7 +81,7 @@ export class LiveScanner {
         toWorkCanvas(v, v.videoWidth, v.videoHeight, this.maxSide, this.canvas);
         const img = this.canvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, this.canvas.width, this.canvas.height);
         let raw = [];
-        try { raw = await readImageData(img, { fast: true }); } catch (e) { console.error(e); }
+        try { raw = await readImageData(img, { fast: this.fast }); } catch (e) { console.error(e); }
         if (!this.running) break;
         const now = performance.now();
         this.fps = 0.8 * this.fps + 0.2 * (1000 / Math.max(1, now - last)); last = now;

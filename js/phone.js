@@ -16,15 +16,16 @@ export function viewPhone(session, brokerParam, $app, toast) {
       <div class="row"><button class="primary big" id="pstart">Démarrer la caméra</button></div>
       <div id="pcam" class="status"></div>
       <div class="canvaswrap" id="pwrap" hidden><video id="video" playsinline muted hidden></video><canvas id="view"></canvas></div>
+      <div id="pseen" class="muted"></div>
       <div id="pinfo" class="status"></div>
       <div id="pdiag" class="muted"></div>
       <div class="row stickybar"><button class="primary big" id="pvalid">Valider la question</button></div>
       <p class="hint">Cet appareil n'envoie à l'ordinateur que les numéros des pancartes et leur orientation : ni photo, ni prénom.</p>
     </div>`;
-  const st = document.getElementById("pstatus"), info = document.getElementById("pinfo"), cam = document.getElementById("pcam"), diag = document.getElementById("pdiag");
+  const st = document.getElementById("pstatus"), info = document.getElementById("pinfo"), cam = document.getElementById("pcam"), diag = document.getElementById("pdiag"), seen = document.getElementById("pseen");
   const btnStart = document.getElementById("pstart"), btnValid = document.getElementById("pvalid");
   const me = randomToken(10);
-  let chan, scanner, wake, lastSend = 0, closed = false, relayOk = false, lastInfo = 0, pcSaysBusy = false, timer;
+  let chan, scanner, wake, lastSend = 0, lastDiag = 0, closed = false, relayOk = false, lastInfo = 0, pcSaysBusy = false, timer;
 
   if (!relayAvailable()) { st.textContent = "Module de liaison indisponible."; return () => {}; }
   const bIdx = /^\d+$/.test(brokerParam || "") ? +brokerParam : 0;
@@ -70,6 +71,11 @@ export function viewPhone(session, brokerParam, $app, toast) {
       for (const u of it.unknown) items.push({ pos: u.pos, color: COLORS.inconnu, label: "?" });
       drawOverlay(canvas, items);
       const now = performance.now();
+      if (now - lastDiag > 500) {
+        lastDiag = now;
+        const okN = [...it.reads.values()].filter((r) => r.state === "ok").length;
+        seen.textContent = `Vu : ${raw.length} QR code(s), ${okN} réponse(s) lue(s) · ${stats.fps.toFixed(1)} analyses/s · image ${canvas.width}×${canvas.height}`;
+      }
       if (relayOk && now - lastSend > 250) {
         lastSend = now;
         chan.send({ type: "frame", c: me, fps: Math.round(stats.fps), d: raw.map((r) => [r.text, Math.round(r.orientation * 10) / 10, r.isMirrored ? 1 : 0]) });
