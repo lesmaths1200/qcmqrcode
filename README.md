@@ -24,7 +24,7 @@ Page web statique (GitHub Pages) : https://lesmaths1200.github.io/qcmqrcode/
 En local : `python3 -m http.server 8000` puis http://localhost:8000 (la caméra exige HTTPS ou localhost).
 
 ## Liaison PC ↔ téléphone
-Relais MQTT en WebSocket sécurisé (échec constaté du pair-à-pair WebRTC en 5G et sur Wi-Fi). Le PC essaie dans l'ordre `mqtt.eclipseprojects.io:443`, `broker.emqx.io:8084`, `broker.hivemq.com:8884`, puis le QR code d'appairage impose le même relais au téléphone. Seuls des numéros de pancartes, des angles et des commandes transitent, sous un identifiant de session aléatoire (~80 bits) ; ni photo, ni prénom. Pour un relais privé : `localStorage["qcmqr-relay"] = ["wss://mon-relais/mqtt"]`.
+Relais MQTT en WebSocket sécurisé (échec constaté du pair-à-pair WebRTC en 5G et sur Wi-Fi). Le PC se connecte en même temps à `mqtt.eclipseprojects.io:443`, `broker.emqx.io:8084` et `broker.hivemq.com:8884` (un relais instable ou bloqué ne gêne pas) ; le téléphone essaie les relais l'un après l'autre jusqu'à ce que le PC réponde. Seuls des numéros de pancartes, des angles et des commandes transitent, sous un identifiant de session aléatoire (~80 bits) ; ni photo, ni prénom. Pour un relais privé : `localStorage["qcmqr-relay"] = ["wss://mon-relais/mqtt"]`.
 
 ## Confidentialité
 Traitement 100 % local, aucune photo envoyée. Les QR ne contiennent qu'un numéro ; aucun prénom dans ce dépôt.

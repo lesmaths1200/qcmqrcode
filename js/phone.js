@@ -2,7 +2,7 @@
 // uniquement, pour chaque QR code lu, son texte, son orientation et son indicateur de miroir.
 import { interpretDetections } from "./logic.js";
 import { LiveScanner, drawOverlay, COLORS } from "./scan.js";
-import { openChannel, relayAvailable, randomToken } from "./remote.js";
+import { openPhoneChannel, relayAvailable, randomToken } from "./remote.js";
 import { VERSION } from "./version.js";
 
 const ANY = { has: () => true };
@@ -30,7 +30,6 @@ export function viewPhone(session, brokerParam, $app, toast) {
   let chan, scanner, wake, lastSend = 0, lastDiag = 0, closed = false, relayOk = false, lastInfo = 0, pcSaysBusy = false, timer;
 
   if (!relayAvailable()) { st.textContent = "Module de liaison indisponible."; return () => {}; }
-  const bIdx = /^\d+$/.test(brokerParam || "") ? +brokerParam : 0;
 
   const refresh = () => {
     const alive = performance.now() - lastInfo < 5000 && lastInfo > 0;
@@ -39,13 +38,16 @@ export function viewPhone(session, brokerParam, $app, toast) {
     else if (alive) st.textContent = "✅ Connecté à l'ordinateur.";
     else st.textContent = "Relais joint, en attente de l'ordinateur… (le PC doit afficher le QR code, mode « Téléphone »)";
   };
-  chan = openChannel({
-    role: "phone", session, broker: bIdx,
+  chan = openPhoneChannel({
+    session,
+    hasReply: () => lastInfo > 0 && performance.now() - lastInfo < 8000,
     onStatus: (s) => {
       relayOk = s.state === "connected";
+      const host = new URL(s.url.replace(/^ws/, "http")).host;
+      diag.textContent = "Relais : " + host + ` (${s.idx + 1}/3)`;
       if (s.state === "connecting") st.textContent = "Connexion au relais…";
-      else if (s.state === "connected") { diag.textContent = "Relais : " + new URL(s.url.replace(/^ws/, "http")).host; chan.send({ type: "hello", c: me }, 1); refresh(); }
-      else if (s.state === "lost" || s.state === "retry") st.textContent = "⚠ Relais injoignable, nouvel essai… (si cela dure : changez de réseau Wi-Fi ↔ 5G)";
+      else if (s.state === "connected") { chan.send({ type: "hello", c: me }, 1); refresh(); }
+      else st.textContent = "⚠ Relais injoignable, nouvel essai… (si cela dure : changez de réseau Wi-Fi ↔ 5G)";
     },
     onMessage: (m) => {
       if (m.type === "info") {

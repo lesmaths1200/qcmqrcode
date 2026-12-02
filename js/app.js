@@ -3,7 +3,7 @@ import { LETTERS, parseNames, addStudents, interpretDetections, resolveStudent, 
 import * as db from "./store.js";
 import { readImageData, toWorkCanvas, drawOverlay, COLORS, LiveScanner } from "./scan.js";
 import { pancartesHTML, qrSvg } from "./pancarte.js";
-import { randomToken, pairUrl, relayAvailable, openChannel } from "./remote.js";
+import { randomToken, pairUrl, relayAvailable, openPcChannel } from "./remote.js";
 import { viewPhone } from "./phone.js";
 import { VERSION } from "./version.js";
 import { signsPDF, listPDF } from "./pdf.js";
@@ -411,11 +411,12 @@ async function viewSession(id) {
   const remoteAlive = () => !!(S.remote && S.remote.phone && performance.now() - S.remote.lastSeen < 6000);
   function paintRemote() {
     const box = document.getElementById("remotebox"); if (!box || !S.remote) return;
-    const R = S.remote;
-    if (R.error) box.innerHTML = `<p class="ko">Aucun relais joignable depuis cet ordinateur. Le réseau bloque peut-être les connexions WebSocket sécurisées : utilisez la photo ou le direct sur cet appareil.</p><button id="unpair" class="small">Fermer</button>`;
-    else if (remoteAlive()) box.innerHTML = `<p class="ok">📱 Téléphone connecté${R.fps ? ` — ${R.fps} analyses/s` : " — en attente des premières lectures (lancez la caméra sur le téléphone)"}. Photographiez la classe avec le téléphone ; la validation peut se faire depuis le téléphone ou ici.</p><button id="unpair" class="small">Déconnecter le téléphone</button>`;
-    else if (!R.open) box.innerHTML = `<p class="muted">Connexion au relais…</p>`;
-    else box.innerHTML = `<div class="pair"><div>${qrSvg(pairUrl(R.session, R.chan.brokerIdx ?? 0), 200)}</div><div><p><b>Scannez ce QR code avec l'appareil photo de l'iPhone</b> et ouvrez le lien. Le téléphone devient la caméra de cet écran.</p><p class="muted">Lien propre à cette session. Seuls les numéros et orientations transitent, ni photo ni prénom.</p></div></div>`;
+    const R = S.remote; let html;
+    if (R.error) html = `<p class="ko">Aucun relais joignable depuis cet ordinateur. Le réseau bloque peut-être les connexions WebSocket sécurisées : utilisez la photo ou le direct sur cet appareil.</p><button id="unpair" class="small">Fermer</button>`;
+    else if (remoteAlive()) html = `<p class="ok">📱 Téléphone connecté${R.fps ? ` — ${R.fps} analyses/s` : " — en attente des premières lectures (lancez la caméra sur le téléphone)"}. Photographiez la classe avec le téléphone ; la validation peut se faire depuis le téléphone ou ici.</p><button id="unpair" class="small">Déconnecter le téléphone</button>`;
+    else if (!R.everOpen) html = `<p class="muted">Connexion au relais…</p>`;
+    else html = `${R.open ? "" : '<p class="warn">Relais instable, reconnexion… (le QR code reste valable)</p>'}<div class="pair"><div>${qrSvg(pairUrl(R.session), 200)}</div><div><p><b>Scannez ce QR code avec l'appareil photo de l'iPhone</b> et ouvrez le lien. Le téléphone devient la caméra de cet écran.</p><p class="muted">Lien propre à cette session. Seuls les numéros et orientations transitent, ni photo ni prénom.</p></div></div>`;
+    if (box.dataset.h !== html) { box.innerHTML = html; box.dataset.h = html; }
     const u = document.getElementById("unpair"); if (u) u.onclick = () => { closeRemote(); S.mode = "photo"; render(); };
   }
   function startRemote() {
@@ -423,10 +424,10 @@ async function viewSession(id) {
     stopLive(); S.mode = "remote"; S.stab.reset(); S.lastCanvas = null;
     render();
     if (S.remote) return;
-    const R = (S.remote = { session: randomToken(16), chan: null, open: false, phone: null, lastSeen: 0, fps: 0, error: false, lastInfo: 0, lastUi: 0, was: false, seen: new Set(), timer: null });
-    R.chan = openChannel({
-      role: "pc", session: R.session,
-      onStatus: (st) => { R.open = st.state === "connected"; if (st.state === "failed") R.error = true; paintRemote(); if (R.open) sendInfo(true); },
+    const R = (S.remote = { session: randomToken(16), chan: null, open: false, everOpen: false, phone: null, lastSeen: 0, fps: 0, error: false, lastInfo: 0, lastUi: 0, was: false, seen: new Set(), timer: null });
+    R.chan = openPcChannel({
+      session: R.session,
+      onStatus: (st) => { R.open = st.state === "connected"; if (R.open) { R.everOpen = true; R.error = false; } R.error = st.state === "failed" && !R.everOpen; paintRemote(); if (R.open) sendInfo(true); },
       onMessage: onRemoteData,
     });
     R.timer = setInterval(() => {

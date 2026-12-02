@@ -21,46 +21,95 @@ export function randomToken(len = 16) {
   const bytes = crypto.getRandomValues(new Uint8Array(len));
   return [...bytes].map((b) => abc[b % abc.length]).join("");
 }
-export const pairUrl = (session, brokerIdx) => `${location.origin}${location.pathname}#/telephone/${session}/${brokerIdx}`;
+export const pairUrl = (session) => `${location.origin}${location.pathname}#/telephone/${session}`;
 export const relayAvailable = () => !!(window.mqtt && typeof window.mqtt.connect === "function");
 
-/**
- * Canal bidirectionnel. role : "pc" | "phone".
- * broker : indice imposé (téléphone) ; absent (PC) = essaie les relais dans l'ordre jusqu'à en trouver un.
- * onStatus({state: "connecting"|"connected"|"lost"|"retry"|"failed", idx, url})
- */
-export function openChannel({ role, session, broker, onMessage, onStatus }) {
-  const list = brokers();
-  const up = `qcmqr/v1/${session}/up`, down = `qcmqr/v1/${session}/down`;
-  const sub = role === "pc" ? up : down, pub = role === "pc" ? down : up;
-  let closed = false, client = null, timer = null, tries = 0, idxNow = null;
-
-  function attempt(idx) {
+/** Connexion MQTT à un relais, avec reconnexion automatique sans fin. */
+function connectOne({ url, sub, onMessage, onState }) {
+  let closed = false, client = null, timer = null;
+  function attempt() {
     if (closed) return;
-    const url = list[idx];
-    if (!url) { onStatus({ state: "failed" }); return; }
-    onStatus({ state: "connecting", idx, url });
     let ok = false, dead = false;
     const c = (client = window.mqtt.connect(url, { clean: true, connectTimeout: 7000, reconnectPeriod: 0, keepalive: 20, protocolVersion: 4,
       clientId: "qcmqr_" + Math.random().toString(16).slice(2, 12) }));
     const lost = () => {
       if (dead || closed) return;
       dead = true; try { c.end(true); } catch (e) { /* ignore */ }
-      if (ok) { onStatus({ state: "lost", idx, url }); timer = setTimeout(() => attempt(idx), 2000); return; }
-      tries++;
-      if (broker === undefined) {
-        if (tries >= list.length * 2) { onStatus({ state: "failed" }); return; }
-        onStatus({ state: "retry", idx, url }); timer = setTimeout(() => attempt((idx + 1) % list.length), 300);
-      } else { onStatus({ state: "retry", idx, url }); timer = setTimeout(() => attempt(idx), 2000); }
+      onState(false);
+      timer = setTimeout(attempt, ok ? 1500 : 3000);
     };
-    c.on("connect", () => { ok = true; tries = 0; idxNow = idx; c.subscribe(sub, { qos: 1 }, () => {}); onStatus({ state: "connected", idx, url }); });
+    c.on("connect", () => { ok = true; c.subscribe(sub, { qos: 1 }, () => {}); onState(true); });
     c.on("message", (t, payload) => { try { onMessage(JSON.parse(payload.toString())); } catch (e) { /* message invalide ignoré */ } });
     c.on("error", lost); c.on("close", lost);
   }
-  attempt(broker !== undefined ? broker : 0);
+  attempt();
   return {
-    get brokerIdx() { return idxNow; },
-    send(msg, qos = 0) { try { if (client && client.connected) client.publish(pub, JSON.stringify(msg), { qos }); } catch (e) { /* ignore */ } },
-    close() { closed = true; clearTimeout(timer); try { if (client) client.end(true); } catch (e) { /* ignore */ } },
+    get connected() { return !!(client && client.connected); },
+    publish(topic, text, qos) { try { if (client && client.connected) client.publish(topic, text, { qos }); } catch (e) { /* ignore */ } },
+    stop() { closed = true; clearTimeout(timer); try { if (client) client.end(true); } catch (e) { /* ignore */ } },
+  };
+}
+const topics = (session) => ({ up: `qcmqr/v1/${session}/up`, down: `qcmqr/v1/${session}/down` });
+
+/**
+ * Canal du PC : connecté à TOUS les relais en même temps (un relais instable ou bloqué ne gêne pas).
+ * onStatus({state:"connecting"|"connected"|"failed", count}) — « failed » : aucun relais joint après 20 s (la reconnexion continue).
+ */
+export function openPcChannel({ session, onMessage, onStatus }) {
+  const list = brokers(), { up, down } = topics(session);
+  let closed = false;
+  const ups = new Array(list.length).fill(false);
+  const report = () => {
+    const count = ups.filter(Boolean).length;
+    if (count) onStatus({ state: "connected", count });
+    else if (performance.now() - t0 > 20000) onStatus({ state: "failed", count: 0 });
+    else onStatus({ state: "connecting", count: 0 });
+  };
+  const t0 = performance.now();
+  const conns = list.map((url, i) => connectOne({ url, sub: up, onMessage, onState: (ok) => { ups[i] = ok; report(); } }));
+  const watchdog = setInterval(() => { if (!ups.some(Boolean)) report(); }, 2000);
+  report();
+  return {
+    send(msg, qos = 0) { const t = JSON.stringify(msg); conns.forEach((c) => c.publish(down, t, qos)); },
+    close() { closed = true; clearInterval(watchdog); conns.forEach((c) => c.stop()); },
+    get closed() { return closed; },
+  };
+}
+
+/**
+ * Canal du téléphone : essaie les relais l'un après l'autre. Si le relais choisi est joint mais que le PC n'y répond pas
+ * dans les 7 s (hasReply() faux), passe au suivant. Une fois le PC joint, reste sur ce relais.
+ * onStatus({state:"connecting"|"connected"|"down", idx, url})
+ */
+export function openPhoneChannel({ session, onMessage, onStatus, hasReply }) {
+  const list = brokers(), { up, down } = topics(session);
+  let idx = 0, conn = null, closed = false, timer = null, cycleTimer = null;
+  function start() {
+    if (closed) return;
+    const url = list[idx];
+    onStatus({ state: "connecting", idx, url });
+    clearTimeout(cycleTimer);
+    conn = connectOne({
+      url, sub: down, onMessage,
+      onState: (ok) => {
+        if (ok) { onStatus({ state: "connected", idx, url }); clearTimeout(cycleTimer); cycleTimer = setTimeout(checkReply, 7000); }
+        else { onStatus({ state: "down", idx, url }); clearTimeout(cycleTimer); cycleTimer = setTimeout(checkReply, 7000); }
+      },
+    });
+  }
+  function checkReply() {
+    if (closed) return;
+    if (hasReply()) return;             // le PC répond : on reste
+    if (list.length < 2) return;
+    conn.stop(); idx = (idx + 1) % list.length; start();
+  }
+  // vérification périodique : si le PC cesse de répondre longtemps, on essaie un autre relais
+  timer = setInterval(() => { if (!closed && !hasReply() && conn && !conn.connected) checkReply(); }, 5000);
+  start();
+  return {
+    get brokerIdx() { return idx; },
+    send(msg, qos = 0) { if (conn) conn.publish(up, JSON.stringify(msg), qos); },
+    get connected() { return !!(conn && conn.connected); },
+    close() { closed = true; clearInterval(timer); clearTimeout(cycleTimer); if (conn) conn.stop(); },
   };
 }
