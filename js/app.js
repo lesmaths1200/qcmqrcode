@@ -2,7 +2,9 @@ import { LETTERS, parseNames, addStudents, interpretDetections, resolveStudent, 
   computeScores, resultsCSV, Stabilizer, newId } from "./logic.js";
 import * as db from "./store.js";
 import { readImageData, toWorkCanvas, drawOverlay, COLORS, LiveScanner } from "./scan.js";
-import { pancartesHTML } from "./pancarte.js";
+import { pancartesHTML, qrSvg } from "./pancarte.js";
+import { randomId, peerOptions, pairUrl, peerAvailable } from "./remote.js";
+import { viewPhone } from "./phone.js";
 import { signsPDF, listPDF } from "./pdf.js";
 
 const $app = document.getElementById("app");
@@ -42,6 +44,7 @@ async function route() {
     else if (view === "session") await viewSession(id);
     else if (view === "resultats") await viewResults(id);
     else if (view === "donnees") await viewData();
+    else if (view === "telephone") cleanup = viewPhone(id, $app, toast);
     else await viewHome();
   } catch (e) {
     console.error(e);
@@ -223,16 +226,17 @@ async function viewSession(id) {
   const S = {
     q: Math.max(0, quiz.answers.findIndex((_, i) => !quiz.validated[i])),
     reads: new Map(), manual: {}, unknown: [], mirrored: [],
-    mode: "photo", live: null, stab: new Stabilizer(5, 3), auto: false, lastCanvas: null, dirty: false,
+    mode: "photo", live: null, remote: null, stab: new Stabilizer(5, 3), auto: false, lastCanvas: null, dirty: false,
   };
   if (S.q < 0) S.q = 0;
   if (quiz.answers.every((_, i) => quiz.validated[i])) S.q = quiz.answers.length - 1;
 
   const stopLive = () => { if (S.live) { S.live.stop(); S.live = null; } };
-  cleanup = stopLive;
+  const closeRemote = () => { if (S.remote) { try { if (S.remote.conn) S.remote.conn.close(); S.remote.peer.destroy(); } catch (e) { /* ignore */ } S.remote = null; } };
+  cleanup = () => { stopLive(); closeRemote(); };
 
   function loadQuestion(q) {
-    stopLive(); S.q = q; S.reads = new Map(); S.manual = {}; S.unknown = []; S.mirrored = []; S.mode = "photo"; S.stab.reset(); S.lastCanvas = null; S.dirty = false;
+    stopLive(); S.q = q; S.reads = new Map(); S.manual = {}; S.unknown = []; S.mirrored = []; S.mode = S.remote && S.remote.conn ? "remote" : "photo"; S.stab.reset(); S.lastCanvas = null; S.dirty = false;
     const stored = quiz.responses[q];
     if (quiz.validated[q] && stored) {
       for (const s of cls.students) {
@@ -245,6 +249,7 @@ async function viewSession(id) {
       }
     }
     render();
+    sendInfo(true);
   }
 
   function finals() { return cls.students.map((s) => ({ s, f: resolveStudent(s.num, S.reads, S.manual) })); }
@@ -260,11 +265,13 @@ async function viewSession(id) {
         <div class="row">
           <button id="m-photo" class="${S.mode === "photo" ? "primary" : ""}">📷 Photo</button>
           <button id="m-live" class="${S.mode === "live" ? "primary" : ""}">🎥 Direct</button>
+          <button id="m-remote" class="${S.mode === "remote" ? "primary" : ""}">📱 Téléphone</button>
           ${S.mode === "photo" ? `<label class="filebtn">Prendre / choisir une photo<input id="file" type="file" accept="image/*"></label>` : ""}
         </div>
-        ${S.mode === "live" ? `<label class="check"><input type="checkbox" id="auto" ${S.auto ? "checked" : ""}> Validation automatique quand tous les élèves non absents sont lus et stables 2 s</label>` : ""}
+        ${S.mode === "live" || S.mode === "remote" ? `<label class="check"><input type="checkbox" id="auto" ${S.auto ? "checked" : ""}> Validation automatique quand tous les élèves non absents sont lus et stables 2 s</label>` : ""}
         <div id="status" class="status"></div>
-        <div class="canvaswrap" id="vwrap" ${S.mode === "photo" && !S.lastCanvas ? "hidden" : ""}><video id="video" playsinline muted hidden></video><canvas id="view"></canvas></div>
+        <div id="remotebox" ${S.mode === "remote" ? "" : "hidden"}></div>
+        <div class="canvaswrap" id="vwrap" ${(S.mode === "photo" && !S.lastCanvas) || S.mode === "remote" ? "hidden" : ""}><video id="video" playsinline muted hidden></video><canvas id="view"></canvas></div>
         <div class="legend"><span><i style="background:#1a9850"></i>lu (stable)</span><span><i style="background:#f59e0b"></i>instable / incertain</span><span><i style="background:#dc2626"></i>doublon / inconnu</span><span><i style="background:#9ca3af"></i>reflet ignoré</span></div>
       </div>
       <div class="card">
@@ -291,6 +298,7 @@ async function viewSession(id) {
     }));
     document.getElementById("m-photo").onclick = () => { if (S.mode !== "photo") { stopLive(); S.mode = "photo"; render(); } };
     document.getElementById("m-live").onclick = () => startLive();
+    document.getElementById("m-remote").onclick = () => startRemote();
     const f = document.getElementById("file");
     if (f) f.onchange = onFile;
     const au = document.getElementById("auto"); if (au) au.onchange = () => (S.auto = au.checked);
@@ -298,6 +306,7 @@ async function viewSession(id) {
     const sk = document.getElementById("skip");
     if (sk) sk.onclick = () => { if (S.dirty && !confirm("Les réponses non validées de cette question seront perdues. Continuer ?")) return; loadQuestion(q + 1); };
     if (S.lastCanvas && S.mode === "photo") paintStill();
+    if (S.mode === "remote") paintRemote();
     updateRows(); updateBoard();
   }
 
@@ -374,6 +383,85 @@ async function viewSession(id) {
     ev.target.value = "";
   }
 
+  /* analyse brute (zxing) → brouillon, avec stabilisation ; retourne les réponses stables */
+  function ingest(raw) {
+    const it = interpretDetections(raw, roster);
+    const scan = new Map();
+    for (const [num, r] of it.reads) scan.set(num, r.state === "ok" ? r.answer : null);
+    const stable = S.stab.update(scan);
+    // les réponses stables alimentent le brouillon ; les autres restent « instables »
+    const reads = new Map();
+    for (const [num, r] of it.reads) {
+      if (r.state === "ok" && stable.get(num) === r.answer) reads.set(num, r);
+      else if (r.state === "ok") reads.set(num, { ...r, state: "incertain", answer: null });
+      else reads.set(num, r);
+    }
+    for (const [num, ans] of stable) if (!reads.has(num)) {
+      const old = S.reads.get(num);
+      if (old && old.state === "ok" && old.answer === ans) reads.set(num, { ...old, pos: null }); // lu récemment, momentanément caché
+    }
+    S.reads = reads; S.unknown = it.unknown; S.mirrored = it.mirrored; S.dirty = true;
+    return stable;
+  }
+
+  /* ---- téléphone (caméra déportée) ---- */
+  function paintRemote() {
+    const box = document.getElementById("remotebox"); if (!box || !S.remote) return;
+    const R = S.remote;
+    if (R.error) box.innerHTML = `<p class="ko">Liaison impossible (${esc(R.error)}). Le réseau bloque peut-être le pair-à-pair ou le service de mise en relation : utilisez la photo ou le direct sur cet appareil.</p>`;
+    else if (R.conn && R.conn.open) box.innerHTML = `<p class="ok">📱 Téléphone connecté${R.fps ? ` — ${R.fps} analyses/s` : ""}. Photographiez la classe avec le téléphone ; la validation peut se faire depuis le téléphone ou ici.</p><button id="unpair" class="small">Déconnecter le téléphone</button>`;
+    else if (!R.open) box.innerHTML = `<p class="muted">Connexion au service de mise en relation…</p>`;
+    else box.innerHTML = `<div class="pair"><div>${qrSvg(pairUrl(R.id), 200)}</div><div><p><b>Scannez ce QR code avec l'appareil photo de l'iPhone</b> et ouvrez le lien. Le téléphone devient la caméra de cet écran.</p><p class="muted">Lien à usage unique pour cette session. Seuls les numéros et orientations sont envoyés, ni photo ni prénom.</p></div></div>`;
+    const u = document.getElementById("unpair"); if (u) u.onclick = () => { closeRemote(); S.mode = "photo"; render(); };
+  }
+  function startRemote() {
+    if (!peerAvailable()) return toast("Module de liaison indisponible.", true);
+    stopLive(); S.mode = "remote"; S.stab.reset(); S.lastCanvas = null;
+    render();
+    if (S.remote) return;
+    const id = randomId();
+    const peer = new window.Peer(id, peerOptions());
+    const R = (S.remote = { peer, id, conn: null, open: false, fps: 0, error: null, lastInfo: 0, lastUi: 0 });
+    peer.on("open", () => { R.open = true; paintRemote(); });
+    peer.on("error", (e) => { R.error = e.type; paintRemote(); });
+    peer.on("connection", (conn) => {
+      if (R.conn && R.conn.open) { conn.on("open", () => { conn.send({ type: "busy" }); setTimeout(() => conn.close(), 300); }); return; }
+      R.conn = conn;
+      conn.on("open", () => { S.mode = "remote"; render(); sendInfo(true); toast("Téléphone connecté."); });
+      conn.on("data", onRemoteData);
+      conn.on("close", () => { if (S.remote === R) { R.conn = null; paintRemote(); toast("Téléphone déconnecté.", true); } });
+    });
+  }
+  function sendInfo(force) {
+    const R = S.remote; if (!R || !R.conn || !R.conn.open) return;
+    const now = performance.now(); if (!force && now - R.lastInfo < 400) return; R.lastInfo = now;
+    const fin = finals();
+    R.conn.send({ type: "info", q: S.q + 1, n: quiz.answers.length, total: fin.filter(({ f }) => f.status !== "absent").length,
+      stable: fin.filter(({ f }) => f.answer).length, missing: fin.filter(({ f }) => f.status === "not_detected").length, validated: !!quiz.validated[S.q] });
+  }
+  function onRemoteData(m) {
+    const R = S.remote; if (!R || !m) return;
+    if (m.type === "hello") sendInfo(true);
+    else if (m.type === "frame" && S.mode === "remote" && Array.isArray(m.d)) {
+      ingest(m.d.map(([text, orientation, mir]) => ({ text, orientation: +orientation, isMirrored: !!mir, position: null })));
+      R.fps = m.fps || 0;
+      const now = performance.now();
+      if (now - R.lastUi > 300) {
+        R.lastUi = now; updateRows();
+        const stable = finals().filter(({ f }) => f.answer).length;
+        const st = document.getElementById("status"); if (st) st.textContent = `Téléphone — ${R.fps} analyses/s · ${stable}/${cls.students.length} réponses`;
+      }
+      sendInfo(false);
+      if (S.auto) autoCheck();
+    } else if (m.type === "validate") {
+      const dups = unresolvedDuplicates(cls.students, S.reads, S.manual);
+      const missing = finals().filter(({ f }) => f.status === "not_detected").length;
+      if (dups.length) R.conn.send({ type: "refused", why: "Doublon à résoudre sur l'ordinateur." });
+      else if (missing) R.conn.send({ type: "refused", why: `${missing} élève(s) non lus : marquez-les absents ou validez depuis l'ordinateur.` });
+      else validate(true);
+    }
+  }
+
   /* ---- direct ---- */
   async function startLive() {
     stopLive(); S.mode = "live"; S.stab.reset(); S.lastCanvas = null; render();
@@ -383,22 +471,7 @@ async function viewSession(id) {
     document.getElementById("vwrap").hidden = false;
     let lastUi = 0;
     S.live = new LiveScanner(video, view, (raw, canvas, stats) => {
-      const it = interpretDetections(raw, roster);
-      const scan = new Map();
-      for (const [num, r] of it.reads) scan.set(num, r.state === "ok" ? r.answer : null);
-      const stable = S.stab.update(scan);
-      // les réponses stables alimentent le brouillon ; les autres restent « instables »
-      const reads = new Map();
-      for (const [num, r] of it.reads) {
-        if (r.state === "ok" && stable.get(num) === r.answer) reads.set(num, r);
-        else if (r.state === "ok") reads.set(num, { ...r, state: "incertain", answer: null });
-        else reads.set(num, r);
-      }
-      for (const [num, ans] of stable) if (!reads.has(num) || reads.get(num).state !== "ok") {
-        const old = S.reads.get(num);
-        if (old && old.state === "ok" && old.answer === ans && !reads.has(num)) reads.set(num, { ...old, pos: null }); // lu récemment, momentanément caché
-      }
-      S.reads = reads; S.unknown = it.unknown; S.mirrored = it.mirrored; S.dirty = true;
+      const stable = ingest(raw);
       drawOverlay(canvas, overlayItems(stable));
       const now = performance.now();
       if (now - lastUi > 300) {

@@ -92,3 +92,6 @@ video[hidden] { display:none; }
   body[data-print="sheet"] .printlist, body[data-print="list"] .printsheet { display:none !important; }
   body[data-print="list"] .printlist { display:block !important; }
 }
+
+.pair { display:flex; gap:1rem; align-items:center; flex-wrap:wrap; margin:.6rem 0; }
+.pair svg { border:1px solid var(--line); border-radius:8px; }

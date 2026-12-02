@@ -1,0 +1,69 @@
+// Vue « téléphone » : caméra déportée. Ne connaît ni la classe ni les prénoms : il envoie au PC
+// uniquement, pour chaque QR code lu, son texte, son orientation et son indicateur de miroir.
+import { interpretDetections } from "./logic.js";
+import { LiveScanner, drawOverlay, COLORS } from "./scan.js";
+import { peerOptions, peerAvailable } from "./remote.js";
+
+const ANY = { has: () => true };
+
+export function viewPhone(id, $app, toast) {
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  $app.innerHTML = `
+    <div class="card">
+      <h2>📱 Caméra pour l'ordinateur</h2>
+      <div id="pstatus" class="status">Connexion à l'ordinateur…</div>
+      <div class="row"><button class="primary big" id="pstart" disabled>Démarrer la caméra</button></div>
+      <div class="canvaswrap" id="pwrap" hidden><video id="video" playsinline muted hidden></video><canvas id="view"></canvas></div>
+      <div id="pinfo" class="status"></div>
+      <div class="row stickybar"><button class="primary big" id="pvalid" disabled>Valider la question</button></div>
+      <p class="hint">Cet appareil n'envoie à l'ordinateur que les numéros des pancartes et leur orientation : ni photo, ni prénom.</p>
+    </div>`;
+  const st = document.getElementById("pstatus"), info = document.getElementById("pinfo");
+  const btnStart = document.getElementById("pstart"), btnValid = document.getElementById("pvalid");
+  let peer, conn, scanner, wake, lastSend = 0, closed = false;
+
+  if (!peerAvailable()) { st.textContent = "Module de liaison indisponible."; return () => {}; }
+
+  peer = new window.Peer(undefined, peerOptions());
+  peer.on("error", (e) => { st.textContent = e.type === "peer-unavailable" ? "Ordinateur introuvable : le QR code est peut-être périmé. Rescannez-le." : "Liaison impossible (" + e.type + "). Réseau bloquant le pair-à-pair ? Utilisez plutôt le téléphone seul."; });
+  peer.on("open", () => {
+    conn = peer.connect(id, { reliable: true, serialization: "json" });
+    conn.on("open", () => { st.textContent = "✅ Connecté à l'ordinateur."; btnStart.disabled = false; btnValid.disabled = false; conn.send({ type: "hello" }); });
+    conn.on("close", () => { if (!closed) { st.textContent = "Connexion perdue. Rescannez le QR code de l'ordinateur."; btnValid.disabled = true; } });
+    conn.on("data", (m) => {
+      if (m.type === "info") info.textContent = `Question ${m.q}/${m.n} — ${m.stable}/${m.total} lus${m.missing ? `, ${m.missing} manquant(s)` : ""}${m.validated ? " (déjà validée)" : ""}`;
+      else if (m.type === "refused") { info.textContent = "⚠ " + m.why; if (navigator.vibrate) navigator.vibrate(200); }
+      else if (m.type === "busy") st.textContent = "Un autre téléphone est déjà connecté à cet ordinateur.";
+    });
+  });
+
+  btnValid.onclick = () => { if (conn && conn.open) conn.send({ type: "validate" }); };
+  btnStart.onclick = async () => {
+    btnStart.disabled = true;
+    document.getElementById("pwrap").hidden = false;
+    scanner = new LiveScanner(document.getElementById("video"), document.getElementById("view"), (raw, canvas, stats) => {
+      const it = interpretDetections(raw, ANY);
+      const items = [];
+      for (const r of it.reads.values()) items.push({ pos: r.pos, color: r.state === "ok" ? COLORS.ok : COLORS.incertain, label: `${r.num}${r.answer ? " → " + r.answer : " ?"}` });
+      for (const m of it.mirrored) items.push({ pos: m.pos, color: COLORS.miroir, label: "reflet" });
+      for (const u of it.unknown) items.push({ pos: u.pos, color: COLORS.inconnu, label: "?" });
+      drawOverlay(canvas, items);
+      const now = performance.now();
+      if (conn && conn.open && now - lastSend > 150) {
+        lastSend = now;
+        conn.send({ type: "frame", fps: Math.round(stats.fps), d: raw.map((r) => [r.text, Math.round(r.orientation * 10) / 10, r.isMirrored ? 1 : 0]) });
+      }
+    });
+    try {
+      await scanner.start();
+      try { if (navigator.wakeLock) wake = await navigator.wakeLock.request("screen"); } catch (e) { /* facultatif */ }
+    } catch (e) { st.textContent = "Caméra impossible : " + esc(e.message || e.name); btnStart.disabled = false; }
+  };
+
+  return () => {
+    closed = true;
+    try { if (scanner) scanner.stop(); } catch (e) { /* ignore */ }
+    try { if (wake) wake.release(); } catch (e) { /* ignore */ }
+    try { if (conn) conn.close(); if (peer) peer.destroy(); } catch (e) { /* ignore */ }
+  };
+}

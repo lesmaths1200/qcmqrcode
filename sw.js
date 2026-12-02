@@ -1,7 +1,7 @@
 // Service worker : fonctionnement hors ligne après la première visite.
-const CACHE = "qcmqr-v6";
+const CACHE = "qcmqr-v7";
 const FILES = ["./", "index.html", "poc.html", "poc.js", "style.css", "manifest.webmanifest",
-  "js/app.js", "js/logic.js", "js/store.js", "js/scan.js", "js/pancarte.js", "js/pdf.js", "vendor/jspdf.umd.min.js",
+  "js/app.js", "js/logic.js", "js/store.js", "js/scan.js", "js/pancarte.js", "js/pdf.js", "js/remote.js", "js/phone.js", "vendor/peerjs.min.js", "vendor/jspdf.umd.min.js",
   "vendor/qrcode-generator.js", "vendor/zxing-reader.iife.js", "vendor/zxing_reader.wasm",
   "icons/icon-180.png", "icons/icon-192.png", "icons/icon-512.png"];
 self.addEventListener("install", (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())); });

@@ -26,6 +26,9 @@ supplémentaire n'est donc **pas nécessaire** dans ces conditions.
 - Parcours complet dans Chrome (classe de 5, quiz de 3 questions, photo ×2 + caméra en direct simulée, correction manuelle, absent, classement, rechargement, hors ligne) : OK.
 - Validation automatique en direct : déclenchée ~2 s après stabilisation (caméra simulée, 5 pancartes).
 
+## Liaison PC ↔ téléphone (test automatique, serveur de mise en relation local)
+QR d'appairage affiché sur le PC → lu → ouverture sur le « téléphone » → connexion → lectures reçues sur le PC (C, C, C, A, B correct) → validation déclenchée depuis le téléphone → résultats. **Non testé** : serveur public 0.peerjs.com, réseaux d'établissement, vrai iPhone.
+
 ## Non validé (à faire avec de vraies photos)
 - iPhone / iPad en portrait et paysage (orientation EXIF → l'application utilise `imageOrientation: "from-image"`).
 - Pancartes imprimées, éclairage de classe, reflets, flou de bougé.

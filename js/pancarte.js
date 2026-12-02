@@ -35,3 +35,11 @@ export function pancartesHTML(nums, perPage) {
   });
   return html;
 }
+
+/** QR code quelconque (ex. lien d'appairage) en SVG. */
+export function qrSvg(text, px = 220) {
+  const { n, dark } = qrModules(text);
+  const q = 4, total = n + 2 * q;
+  const path = dark.map(([c, r]) => `M${c + q} ${r + q}h1v1h-1z`).join("");
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" width="${px}" height="${px}" shape-rendering="crispEdges"><rect width="${total}" height="${total}" fill="#fff"/><path d="${path}" fill="#000"/></svg>`;
+}
