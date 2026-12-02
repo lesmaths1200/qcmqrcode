@@ -31,6 +31,18 @@ export function toWorkCanvas(source, w, h, maxSide, canvas) {
   return c;
 }
 
+/** Recadre (zoom numérique) la vidéo vers un canvas de travail, en gardant la résolution native de la zone. */
+export function cropToWorkCanvas(source, vw, vh, zoom, cx, cy, maxSide, canvas) {
+  const sw = vw / zoom, sh = vh / zoom;
+  const sx = Math.min(Math.max(cx * vw - sw / 2, 0), vw - sw), sy = Math.min(Math.max(cy * vh - sh / 2, 0), vh - sh);
+  const k = Math.min(1, maxSide / Math.max(sw, sh));
+  const W = Math.round(sw * k), H = Math.round(sh * k);
+  if (canvas.width !== W) canvas.width = W;
+  if (canvas.height !== H) canvas.height = H;
+  canvas.getContext("2d", { willReadFrequently: true }).drawImage(source, sx, sy, sw, sh, 0, 0, W, H);
+  return canvas;
+}
+
 export const COLORS = { ok: "#1a9850", stable: "#1a9850", instable: "#f59e0b", incertain: "#f59e0b", doublon: "#dc2626", inconnu: "#dc2626", miroir: "#9ca3af" };
 
 /**
@@ -60,12 +72,15 @@ export class LiveScanner {
   constructor(video, canvas, onFrame, maxSide = 1920, fast = false) {
     this.video = video; this.canvas = canvas; this.onFrame = onFrame; this.maxSide = maxSide; this.fast = fast;
     this.running = false; this.stream = null; this.fps = 0;
+    this.zoom = 1; this.cx = 0.5; this.cy = 0.5; this.track = null; this.hwZoom = null;
   }
   async start() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error("Caméra indisponible dans ce navigateur (HTTPS requis).");
     this.stream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false,
     });
+    this.track = this.stream.getVideoTracks()[0];
+    try { const caps = this.track.getCapabilities ? this.track.getCapabilities() : {}; this.hwZoom = caps && caps.zoom ? caps.zoom : null; } catch (e) { this.hwZoom = null; }
     this.video.srcObject = this.stream;
     this.video.setAttribute("playsinline", ""); this.video.muted = true;
     await this.video.play();
@@ -73,12 +88,26 @@ export class LiveScanner {
     this.running = true;
     this._loop();
   }
+  /** Zoom : matériel si la caméra le permet (Android), sinon recadrage numérique. Retourne le zoom appliqué. */
+  setZoom(z) {
+    z = Math.min(5, Math.max(1, z));
+    if (this.hwZoom && this.track) {
+      const zz = Math.min(this.hwZoom.max, Math.max(this.hwZoom.min, z * this.hwZoom.min));
+      this.track.applyConstraints({ advanced: [{ zoom: zz }] }).catch(() => { this.hwZoom = null; });
+      this.zoom = 1; this.zoomShown = z; return z;
+    }
+    this.zoom = z; this.zoomShown = z;
+    if (z === 1) { this.cx = 0.5; this.cy = 0.5; }
+    return z;
+  }
+  /** Déplace la zone zoomée (fractions de l'image). */
+  pan(dx, dy) { if (this.zoom > 1) { this.cx = Math.min(1, Math.max(0, this.cx + dx)); this.cy = Math.min(1, Math.max(0, this.cy + dy)); } }
   async _loop() {
     let last = performance.now();
     while (this.running) {
       const v = this.video;
       if (v.videoWidth) {
-        toWorkCanvas(v, v.videoWidth, v.videoHeight, this.maxSide, this.canvas);
+        cropToWorkCanvas(v, v.videoWidth, v.videoHeight, this.zoom, this.cx, this.cy, this.maxSide, this.canvas);
         const img = this.canvas.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, this.canvas.width, this.canvas.height);
         let raw = [];
         try { raw = await readImageData(img, { fast: this.fast }); } catch (e) { console.error(e); }

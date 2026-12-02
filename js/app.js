@@ -234,7 +234,7 @@ async function viewSession(id) {
   if (quiz.answers.every((_, i) => quiz.validated[i])) S.q = quiz.answers.length - 1;
 
   const stopLive = () => { if (S.live) { S.live.stop(); S.live = null; } };
-  const closeRemote = () => { if (S.remote) { try { clearInterval(S.remote.timer); S.remote.chan.close(); } catch (e) { /* ignore */ } S.remote = null; } };
+  const closeRemote = () => { if (S.remote) { const R = S.remote; S.remote = null; try { clearInterval(R.timer); setTimeout(() => R.chan.close(), 800); } catch (e) { /* ignore */ } } };
   cleanup = () => { stopLive(); closeRemote(); };
 
   function loadQuestion(q) {
@@ -538,7 +538,7 @@ async function viewSession(id) {
     quiz.status = quiz.answers.every((_, i) => quiz.validated[i]) ? "completed" : "in_progress";
     await db.put("quizzes", quiz);
     stopLive(); S.dirty = false;
-    if (S.remote && S.remote.open) S.remote.chan.send({ type: "validated", to: S.remote.phone, q: S.q + 1 }, 1);
+    if (S.remote && S.remote.open) S.remote.chan.send({ type: "validated", to: S.remote.phone, q: S.q + 1, last: quiz.answers.every((_, i) => quiz.validated[i]) }, 1);
     const next = quiz.answers.findIndex((_, i) => !quiz.validated[i]);
     toast(`Question ${S.q + 1} validée.`);
     if (next >= 0) loadQuestion(next);

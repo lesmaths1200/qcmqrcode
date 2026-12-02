@@ -15,7 +15,14 @@ export function viewPhone(session, brokerParam, $app, toast) {
       <div id="pstatus" class="status">Connexion au relais…</div>
       <div class="row"><button class="primary big" id="pstart">Démarrer la caméra</button></div>
       <div id="pcam" class="status"></div>
-      <div class="canvaswrap" id="pwrap" hidden><video id="video" playsinline muted hidden></video><canvas id="view"></canvas></div>
+      <div class="canvaswrap phonecam" id="pwrap" hidden><video id="video" playsinline muted hidden></video><canvas id="view"></canvas></div>
+      <div class="row zoombar" id="pzoom" hidden>
+        <button id="zout" aria-label="Dézoomer">−</button>
+        <input type="range" id="zr" min="1" max="5" step="0.1" value="1" aria-label="Zoom">
+        <button id="zin" aria-label="Zoomer">+</button>
+        <span id="zv" class="muted">×1,0</span>
+        <button id="pstop" class="danger">Arrêter la caméra</button>
+      </div>
       <div id="pseen" class="muted"></div>
       <div id="pinfo" class="status"></div>
       <div id="pmsg" class="status"></div>
@@ -56,7 +63,10 @@ export function viewPhone(session, brokerParam, $app, toast) {
         refresh();
       } else if (m.type === "refused" && m.to === me) {
         showMsg("⚠ " + m.why, 15000); btnForce.hidden = !m.canForce; if (navigator.vibrate) navigator.vibrate(200);
-      } else if (m.type === "validated") { btnForce.hidden = true; showMsg(`✅ Question ${m.q} validée.`, 6000); if (navigator.vibrate) navigator.vibrate(80); }
+      } else if (m.type === "validated") {
+        btnForce.hidden = true; showMsg(`✅ Question ${m.q} validée.`, 6000); if (navigator.vibrate) navigator.vibrate(80);
+        if (m.last) { stopCamera("🏁 Quiz terminé : caméra arrêtée."); showMsg("🏁 Dernière question validée, le quiz est terminé.", 20000); }
+      }
     },
   });
   timer = setInterval(() => { if (relayOk) { chan.send({ type: "ping", c: me }); refresh(); } }, 2000);
@@ -69,10 +79,48 @@ export function viewPhone(session, brokerParam, $app, toast) {
     if (performance.now() - lastInfo > 5000) { showMsg("⚠ Pas de réponse de l'ordinateur : validez depuis le PC, ou vérifiez qu'il affiche le QR code.", 8000); return; }
     sendValidate(false); showMsg("Validation envoyée…", 4000);
   };
+  const wrap = document.getElementById("pwrap"), zbar = document.getElementById("pzoom"), zr = document.getElementById("zr"), zv = document.getElementById("zv");
+  function stopCamera(text) {
+    try { if (scanner) scanner.stop(); } catch (e) { /* ignore */ }
+    scanner = null;
+    try { if (wake) wake.release(); } catch (e) { /* ignore */ }
+    wake = null; wrap.hidden = true; zbar.hidden = true; btnStart.disabled = false; btnStart.textContent = "Redémarrer la caméra";
+    cam.textContent = text || "Caméra arrêtée."; seen.textContent = "";
+  }
+  document.getElementById("pstop").onclick = () => stopCamera("Caméra arrêtée.");
+  const applyZoom = (z) => { if (!scanner) return; z = scanner.setZoom(z); zr.value = z; zv.textContent = "×" + z.toFixed(1).replace(".", ","); };
+  document.getElementById("zin").onclick = () => applyZoom((scanner ? scanner.zoomShown || 1 : 1) + 0.5);
+  document.getElementById("zout").onclick = () => applyZoom((scanner ? scanner.zoomShown || 1 : 1) - 0.5);
+  zr.oninput = () => applyZoom(+zr.value);
+  // pincer / déplacer sur l'image : agit sur la caméra, jamais sur la page
+  const view = document.getElementById("view"), ptrs = new Map(); let lastDist = 0;
+  view.style.touchAction = "none";
+  const block = (e) => e.preventDefault();
+  ["gesturestart", "gesturechange", "gestureend"].forEach((ev) => wrap.addEventListener(ev, block));
+  wrap.addEventListener("touchmove", block, { passive: false });
+  view.addEventListener("pointerdown", (e) => { ptrs.set(e.pointerId, e); try { view.setPointerCapture(e.pointerId); } catch (x) { /* ignore */ } lastDist = 0; });
+  view.addEventListener("pointermove", (e) => {
+    if (!ptrs.has(e.pointerId)) return;
+    const prev = ptrs.get(e.pointerId); ptrs.set(e.pointerId, e);
+    if (ptrs.size === 2) {
+      const [a, b] = [...ptrs.values()], d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+      if (lastDist && scanner) applyZoom((scanner.zoomShown || 1) * (d / lastDist));
+      lastDist = d;
+    } else if (ptrs.size === 1 && scanner && scanner.zoom > 1) {
+      const r = view.getBoundingClientRect();
+      scanner.pan(-(e.clientX - prev.clientX) / r.width / scanner.zoom, -(e.clientY - prev.clientY) / r.height / scanner.zoom);
+    }
+  });
+  const up = (e) => { ptrs.delete(e.pointerId); lastDist = 0; };
+  view.addEventListener("pointerup", up); view.addEventListener("pointercancel", up);
+  // page non zoomable pendant l'usage de la caméra
+  const vp = document.querySelector('meta[name="viewport"]'), vpOld = vp ? vp.content : null;
+  if (vp) vp.content = "width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover";
+
   btnStart.onclick = async () => {
     btnStart.disabled = true;
     cam.textContent = "Ouverture de la caméra… (acceptez l'autorisation si le téléphone la demande)";
-    document.getElementById("pwrap").hidden = false;
+    wrap.hidden = false;
     scanner = new LiveScanner(document.getElementById("video"), document.getElementById("view"), (raw, canvas, stats) => {
       const it = interpretDetections(raw, ANY);
       const items = [];
@@ -93,17 +141,19 @@ export function viewPhone(session, brokerParam, $app, toast) {
     });
     try {
       await scanner.start();
-      cam.textContent = "📷 Caméra active.";
+      cam.textContent = "📷 Caméra active. Pincez l'image ou utilisez − / + pour zoomer (la page ne bouge pas).";
+      zbar.hidden = false; applyZoom(1);
       try { if (navigator.wakeLock) wake = await navigator.wakeLock.request("screen"); } catch (e) { /* facultatif */ }
     } catch (e) {
       const denied = e && (e.name === "NotAllowedError" || e.name === "SecurityError");
       cam.innerHTML = "⚠ Caméra impossible : " + esc(e.message || e.name) + (denied ? "<br>Autorisez la caméra : Réglages iPhone → Safari → Caméra → « Demander » ou « Autoriser », puis rechargez cette page." : "");
-      document.getElementById("pwrap").hidden = true; btnStart.disabled = false;
+      wrap.hidden = true; zbar.hidden = true; btnStart.disabled = false;
     }
   };
 
   return () => {
     closed = true; clearInterval(timer); clearTimeout(msgTimer);
+    if (vp && vpOld) vp.content = vpOld;
     try { if (scanner) scanner.stop(); } catch (e) { /* ignore */ }
     try { if (wake) wake.release(); } catch (e) { /* ignore */ }
     try { if (chan) chan.close(); } catch (e) { /* ignore */ }

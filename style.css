@@ -97,3 +97,10 @@ video[hidden] { display:none; }
 .pair svg { border:1px solid var(--line); border-radius:8px; }
 
 .banner { background:#ecfdf5; border:1px solid #6ee7b7; border-radius:10px; padding:.6rem .8rem; margin:.5rem 0; }
+
+.phonecam { display:flex; justify-content:center; background:#000; }
+.phonecam canvas { width:auto; max-width:100%; max-height:46vh; touch-action:none; }
+.zoombar { align-items:center; flex-wrap:nowrap; gap:.5rem; }
+.zoombar input[type=range] { flex:1; min-width:6rem; padding:0; }
+.zoombar button { min-width:44px; }
+.stickybar { padding-bottom:calc(.6rem + env(safe-area-inset-bottom)); }
