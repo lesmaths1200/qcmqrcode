@@ -12,23 +12,27 @@ export function viewPhone(id, $app, toast) {
     <div class="card">
       <h2>📱 Caméra pour l'ordinateur</h2>
       <div id="pstatus" class="status">Connexion à l'ordinateur…</div>
-      <div class="row"><button class="primary big" id="pstart" disabled>Démarrer la caméra</button></div>
+      <div class="row"><button class="primary big" id="pstart">Démarrer la caméra</button></div>
+      <div id="pcam" class="status"></div>
       <div class="canvaswrap" id="pwrap" hidden><video id="video" playsinline muted hidden></video><canvas id="view"></canvas></div>
       <div id="pinfo" class="status"></div>
       <div class="row stickybar"><button class="primary big" id="pvalid" disabled>Valider la question</button></div>
       <p class="hint">Cet appareil n'envoie à l'ordinateur que les numéros des pancartes et leur orientation : ni photo, ni prénom.</p>
     </div>`;
-  const st = document.getElementById("pstatus"), info = document.getElementById("pinfo");
+  const st = document.getElementById("pstatus"), info = document.getElementById("pinfo"), cam = document.getElementById("pcam");
   const btnStart = document.getElementById("pstart"), btnValid = document.getElementById("pvalid");
   let peer, conn, scanner, wake, lastSend = 0, closed = false;
 
   if (!peerAvailable()) { st.textContent = "Module de liaison indisponible."; return () => {}; }
 
+  const waiting = setTimeout(() => {
+    if (!(conn && conn.open)) st.innerHTML = "⏳ Toujours pas connecté à l'ordinateur. Vérifiez que l'écran du PC affiche encore le QR code (mode « Téléphone »), puis que les deux appareils ont Internet. Essayez les <b>données mobiles</b> du téléphone si le Wi-Fi est celui d'un établissement. Vous pouvez quand même démarrer la caméra pour tester.";
+  }, 12000);
   peer = new window.Peer(undefined, peerOptions());
   peer.on("error", (e) => { st.textContent = e.type === "peer-unavailable" ? "Ordinateur introuvable : le QR code est peut-être périmé. Rescannez-le." : "Liaison impossible (" + e.type + "). Réseau bloquant le pair-à-pair ? Utilisez plutôt le téléphone seul."; });
   peer.on("open", () => {
     conn = peer.connect(id, { reliable: true, serialization: "json" });
-    conn.on("open", () => { st.textContent = "✅ Connecté à l'ordinateur."; btnStart.disabled = false; btnValid.disabled = false; conn.send({ type: "hello" }); });
+    conn.on("open", () => { st.textContent = "✅ Connecté à l'ordinateur."; btnValid.disabled = false; clearTimeout(waiting); conn.send({ type: "hello" }); });
     conn.on("close", () => { if (!closed) { st.textContent = "Connexion perdue. Rescannez le QR code de l'ordinateur."; btnValid.disabled = true; } });
     conn.on("data", (m) => {
       if (m.type === "info") info.textContent = `Question ${m.q}/${m.n} — ${m.stable}/${m.total} lus${m.missing ? `, ${m.missing} manquant(s)` : ""}${m.validated ? " (déjà validée)" : ""}`;
@@ -37,9 +41,11 @@ export function viewPhone(id, $app, toast) {
     });
   });
 
+  btnValid.disabled = true;
   btnValid.onclick = () => { if (conn && conn.open) conn.send({ type: "validate" }); };
   btnStart.onclick = async () => {
     btnStart.disabled = true;
+    cam.textContent = "Ouverture de la caméra… (acceptez l'autorisation si le téléphone la demande)";
     document.getElementById("pwrap").hidden = false;
     scanner = new LiveScanner(document.getElementById("video"), document.getElementById("view"), (raw, canvas, stats) => {
       const it = interpretDetections(raw, ANY);
@@ -56,12 +62,17 @@ export function viewPhone(id, $app, toast) {
     });
     try {
       await scanner.start();
+      cam.textContent = "📷 Caméra active.";
       try { if (navigator.wakeLock) wake = await navigator.wakeLock.request("screen"); } catch (e) { /* facultatif */ }
-    } catch (e) { st.textContent = "Caméra impossible : " + esc(e.message || e.name); btnStart.disabled = false; }
+    } catch (e) {
+      const denied = e && (e.name === "NotAllowedError" || e.name === "SecurityError");
+      cam.innerHTML = "⚠ Caméra impossible : " + esc(e.message || e.name) + (denied ? "<br>Autorisez la caméra : Réglages iPhone → Safari → Caméra → « Demander » ou « Autoriser », puis rechargez cette page." : "");
+      document.getElementById("pwrap").hidden = true; btnStart.disabled = false;
+    }
   };
 
   return () => {
-    closed = true;
+    closed = true; clearTimeout(waiting);
     try { if (scanner) scanner.stop(); } catch (e) { /* ignore */ }
     try { if (wake) wake.release(); } catch (e) { /* ignore */ }
     try { if (conn) conn.close(); if (peer) peer.destroy(); } catch (e) { /* ignore */ }
