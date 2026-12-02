@@ -3,6 +3,7 @@
 import { interpretDetections } from "./logic.js";
 import { LiveScanner, drawOverlay, COLORS } from "./scan.js";
 import { peerOptions, peerAvailable } from "./remote.js";
+import { VERSION } from "./version.js";
 
 const ANY = { has: () => true };
 
@@ -10,7 +11,7 @@ export function viewPhone(id, $app, toast) {
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   $app.innerHTML = `
     <div class="card">
-      <h2>📱 Caméra pour l'ordinateur</h2>
+      <h2>📱 Caméra pour l'ordinateur <small class="muted">${VERSION}</small></h2>
       <div id="pstatus" class="status">Connexion à l'ordinateur…</div>
       <div class="row"><button class="primary big" id="pstart">Démarrer la caméra</button></div>
       <div id="pcam" class="status"></div>

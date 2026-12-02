@@ -5,6 +5,7 @@ import { readImageData, toWorkCanvas, drawOverlay, COLORS, LiveScanner } from ".
 import { pancartesHTML, qrSvg } from "./pancarte.js";
 import { randomId, peerOptions, pairUrl, peerAvailable } from "./remote.js";
 import { viewPhone } from "./phone.js";
+import { VERSION } from "./version.js";
 import { signsPDF, listPDF } from "./pdf.js";
 
 const $app = document.getElementById("app");
@@ -586,7 +587,7 @@ async function viewData() {
       </div>
       <p class="hint">La sauvegarde contient les prénoms : conservez-la en lieu sûr.</p>
       <div class="row"><button class="danger" id="wipe">Tout effacer</button></div>
-      <p class="muted"><a href="poc.html">Page de test d'orientation</a></p>
+      <p class="muted"><a href="poc.html">Page de test d'orientation</a> · version ${VERSION}</p>
     </div>`;
   const backup = async () => ({ name: `qcmqr-sauvegarde-${new Date().toISOString().slice(0, 10)}.json`, blob: new Blob([JSON.stringify(await db.exportAll())], { type: "application/json" }) });
   document.getElementById("exp").onclick = async () => { const f = await backup(); download(f.name, f.blob); };
