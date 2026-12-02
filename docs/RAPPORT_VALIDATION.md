@@ -26,8 +26,10 @@ supplémentaire n'est donc **pas nécessaire** dans ces conditions.
 - Parcours complet dans Chrome (classe de 5, quiz de 3 questions, photo ×2 + caméra en direct simulée, correction manuelle, absent, classement, rechargement, hors ligne) : OK.
 - Validation automatique en direct : déclenchée ~2 s après stabilisation (caméra simulée, 5 pancartes).
 
-## Liaison PC ↔ téléphone (test automatique, serveur de mise en relation local)
-QR d'appairage affiché sur le PC → lu → ouverture sur le « téléphone » → connexion → lectures reçues sur le PC (C, C, C, A, B correct) → validation déclenchée depuis le téléphone → résultats. **Non testé** : serveur public 0.peerjs.com, réseaux d'établissement, vrai iPhone.
+## Liaison PC ↔ téléphone
+- Essai réel (iPhone, PeerJS/WebRTC) : la caméra du téléphone fonctionne ; la liaison directe échoue en 5G **et** sur le même Wi-Fi (état ICE « checking » puis « disconnected »). WebRTC abandonné.
+- Remplacée par un relais MQTT (WebSocket sécurisé). Test automatique avec un relais local : QR d'appairage → lecture → connexion → lectures reçues sur le PC (C, C, C, A, B correct) → validation depuis le téléphone → résultats : OK.
+- **Non testé** : les relais publics (inaccessibles depuis l'environnement de développement), un vrai iPhone avec le relais, les réseaux d'établissement.
 
 ## Non validé (à faire avec de vraies photos)
 - iPhone / iPad en portrait et paysage (orientation EXIF → l'application utilise `imageOrientation: "from-image"`).

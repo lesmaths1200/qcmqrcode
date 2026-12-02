@@ -2,17 +2,17 @@
 // uniquement, pour chaque QR code lu, son texte, son orientation et son indicateur de miroir.
 import { interpretDetections } from "./logic.js";
 import { LiveScanner, drawOverlay, COLORS } from "./scan.js";
-import { peerOptions, peerAvailable } from "./remote.js";
+import { openChannel, relayAvailable, randomToken } from "./remote.js";
 import { VERSION } from "./version.js";
 
 const ANY = { has: () => true };
 
-export function viewPhone(id, $app, toast) {
+export function viewPhone(session, brokerParam, $app, toast) {
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   $app.innerHTML = `
     <div class="card">
       <h2>📱 Caméra pour l'ordinateur <small class="muted">${VERSION}</small></h2>
-      <div id="pstatus" class="status">Connexion à l'ordinateur…</div>
+      <div id="pstatus" class="status">Connexion au relais…</div>
       <div class="row"><button class="primary big" id="pstart">Démarrer la caméra</button></div>
       <div id="pcam" class="status"></div>
       <div class="canvaswrap" id="pwrap" hidden><video id="video" playsinline muted hidden></video><canvas id="view"></canvas></div>
@@ -23,50 +23,41 @@ export function viewPhone(id, $app, toast) {
     </div>`;
   const st = document.getElementById("pstatus"), info = document.getElementById("pinfo"), cam = document.getElementById("pcam"), diag = document.getElementById("pdiag");
   const btnStart = document.getElementById("pstart"), btnValid = document.getElementById("pvalid");
-  let peer, conn, scanner, wake, lastSend = 0, closed = false;
+  const me = randomToken(10);
+  let chan, scanner, wake, lastSend = 0, closed = false, relayOk = false, lastInfo = 0, pcSaysBusy = false, timer;
 
-  if (!peerAvailable()) { st.textContent = "Module de liaison indisponible."; return () => {}; }
+  if (!relayAvailable()) { st.textContent = "Module de liaison indisponible."; return () => {}; }
+  const bIdx = /^\d+$/.test(brokerParam || "") ? +brokerParam : 0;
 
-  const waiting = setTimeout(() => {
-    if (!(conn && conn.open)) st.innerHTML = "⏳ Toujours pas connecté à l'ordinateur. Vérifiez que l'écran du PC affiche encore le QR code (mode « Téléphone »), puis que les deux appareils ont Internet. Essayez les <b>données mobiles</b> du téléphone si le Wi-Fi est celui d'un établissement. Vous pouvez quand même démarrer la caméra pour tester.";
-  }, 12000);
-  let attempt = 0, retryTimer = null;
-  const retryBtn = document.createElement("button");
-  retryBtn.textContent = "Réessayer la liaison"; retryBtn.hidden = true; retryBtn.className = "small";
-  st.after(retryBtn);
-  const teardown = () => { try { if (conn) conn.close(); } catch (e) { /* ignore */ } try { if (peer) peer.destroy(); } catch (e) { /* ignore */ } conn = null; peer = null; };
-  const fail = (msg, auto = true) => {
-    st.innerHTML = msg; retryBtn.hidden = false;
-    if (auto && attempt < 5 && !closed) { clearTimeout(retryTimer); retryTimer = setTimeout(() => connect(), 3000); st.innerHTML += `<br><small>Nouvel essai automatique… (${attempt}/5)</small>`; }
+  const refresh = () => {
+    const alive = performance.now() - lastInfo < 5000 && lastInfo > 0;
+    if (!relayOk) return;
+    if (pcSaysBusy) st.textContent = "⛔ Un autre téléphone est déjà connecté à cet ordinateur.";
+    else if (alive) st.textContent = "✅ Connecté à l'ordinateur.";
+    else st.textContent = "Relais joint, en attente de l'ordinateur… (le PC doit afficher le QR code, mode « Téléphone »)";
   };
-  function connect() {
-    if (closed) return;
-    attempt++; teardown(); retryBtn.hidden = true;
-    st.textContent = "Connexion à l'ordinateur…";
-    peer = new window.Peer(undefined, peerOptions());
-    peer.on("disconnected", () => { try { if (peer && !peer.destroyed) peer.reconnect(); } catch (e) { /* ignore */ } });
-    peer.on("error", (e) => {
-      if (e.type === "peer-unavailable") fail("Ordinateur introuvable : l'écran du PC doit afficher le QR code (mode « Téléphone »). Si la page du PC a été rechargée, rescannez le nouveau QR code.", false);
-      else fail(`⚠ Liaison impossible (${e.type}) : le téléphone n'atteint pas le service de mise en relation. Changez de réseau (Wi-Fi ↔ données mobiles) puis réessayez.<br><small>Détail : ${esc(e.message || e.type)} · navigateur : ${esc(navigator.userAgent.replace(/^Mozilla\/5.0 /, "").slice(0, 70))}</small>`);
-    });
-    peer.on("open", (pid) => {
-      st.textContent = "Téléphone enregistré (" + pid.slice(0, 8) + "…), recherche de l'ordinateur…";
-      conn = peer.connect(id, { reliable: true, serialization: "json" });
-      diag.textContent = "Liaison directe : démarrage…";
-      conn.on("iceStateChanged", (s) => { diag.textContent = "Liaison directe : " + s; });
-      conn.on("open", () => { attempt = 0; clearTimeout(waiting); st.textContent = "✅ Connecté à l'ordinateur."; retryBtn.hidden = true; btnValid.disabled = false; conn.send({ type: "hello" }); });
-      conn.on("close", () => { if (!closed) fail("Connexion perdue avec l'ordinateur."); });
-      conn.on("data", (m) => {
-        if (m.type === "info") info.textContent = `Question ${m.q}/${m.n} — ${m.stable}/${m.total} lus${m.missing ? `, ${m.missing} manquant(s)` : ""}${m.validated ? " (déjà validée)" : ""}`;
-        else if (m.type === "refused") { info.textContent = "⚠ " + m.why; if (navigator.vibrate) navigator.vibrate(200); }
-        else if (m.type === "busy") st.textContent = "Un autre téléphone est déjà connecté à cet ordinateur.";
-      });
-    });
-  }
-  retryBtn.onclick = () => { attempt = 0; connect(); };
-  connect();
+  chan = openChannel({
+    role: "phone", session, broker: bIdx,
+    onStatus: (s) => {
+      relayOk = s.state === "connected";
+      if (s.state === "connecting") st.textContent = "Connexion au relais…";
+      else if (s.state === "connected") { diag.textContent = "Relais : " + new URL(s.url.replace(/^ws/, "http")).host; chan.send({ type: "hello", c: me }, 1); refresh(); }
+      else if (s.state === "lost" || s.state === "retry") st.textContent = "⚠ Relais injoignable, nouvel essai… (si cela dure : changez de réseau Wi-Fi ↔ 5G)";
+    },
+    onMessage: (m) => {
+      if (m.type === "info") {
+        lastInfo = performance.now(); pcSaysBusy = !!m.phone && m.phone !== me;
+        info.textContent = `Question ${m.q}/${m.n} — ${m.stable}/${m.total} lus${m.missing ? `, ${m.missing} manquant(s)` : ""}${m.validated ? " (déjà validée)" : ""}`;
+        refresh();
+      } else if (m.type === "refused" && m.to === me) { info.textContent = "⚠ " + m.why; if (navigator.vibrate) navigator.vibrate(200); }
+    },
+  });
+  timer = setInterval(() => { if (relayOk) { chan.send({ type: "ping", c: me }); refresh(); } }, 2000);
 
-  btnValid.onclick = () => { if (conn && conn.open) conn.send({ type: "validate" }); else info.textContent = "⚠ Pas connecté à l'ordinateur : validez depuis le PC ou appuyez sur « Réessayer la liaison »."; };
+  btnValid.onclick = () => {
+    if (performance.now() - lastInfo > 5000) { info.textContent = "⚠ Pas de réponse de l'ordinateur : validez depuis le PC, ou vérifiez qu'il affiche le QR code."; return; }
+    chan.send({ type: "validate", c: me, id: randomToken(6) }, 1); info.textContent = "Validation envoyée…";
+  };
   btnStart.onclick = async () => {
     btnStart.disabled = true;
     cam.textContent = "Ouverture de la caméra… (acceptez l'autorisation si le téléphone la demande)";
@@ -79,9 +70,9 @@ export function viewPhone(id, $app, toast) {
       for (const u of it.unknown) items.push({ pos: u.pos, color: COLORS.inconnu, label: "?" });
       drawOverlay(canvas, items);
       const now = performance.now();
-      if (conn && conn.open && now - lastSend > 150) {
+      if (relayOk && now - lastSend > 250) {
         lastSend = now;
-        conn.send({ type: "frame", fps: Math.round(stats.fps), d: raw.map((r) => [r.text, Math.round(r.orientation * 10) / 10, r.isMirrored ? 1 : 0]) });
+        chan.send({ type: "frame", c: me, fps: Math.round(stats.fps), d: raw.map((r) => [r.text, Math.round(r.orientation * 10) / 10, r.isMirrored ? 1 : 0]) });
       }
     });
     try {
@@ -96,9 +87,9 @@ export function viewPhone(id, $app, toast) {
   };
 
   return () => {
-    closed = true; clearTimeout(waiting); clearTimeout(retryTimer);
+    closed = true; clearInterval(timer);
     try { if (scanner) scanner.stop(); } catch (e) { /* ignore */ }
     try { if (wake) wake.release(); } catch (e) { /* ignore */ }
-    try { if (conn) conn.close(); if (peer) peer.destroy(); } catch (e) { /* ignore */ }
+    try { if (chan) chan.close(); } catch (e) { /* ignore */ }
   };
 }

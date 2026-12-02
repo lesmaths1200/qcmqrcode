@@ -11,7 +11,7 @@ Voir `docs/RAPPORT_VALIDATION.md`.
 - Classes : prénoms collés (un par ligne), numéro stable par élève (jamais réattribué), conservés **uniquement dans le navigateur** (IndexedDB).
 - Pancartes numérotées à imprimer (QR = `QRQC:n`, sans nom) + liste de correspondance n° ↔ prénom pour l'enseignant.
 - Quiz : titre, nombre de questions libre, corrigé A/B/C/D.
-- Collecte par question : photo, caméra en direct, **ou téléphone comme caméra déportée** (le PC affiche un QR code d'appairage ; liaison pair-à-pair PeerJS, seuls les numéros et orientations sont transmis ; validation possible depuis le téléphone) (stabilisation sur 3 lectures identiques parmi 5, validation en un geste ou automatique).
+- Collecte par question : photo, caméra en direct, **ou téléphone comme caméra déportée** (le PC affiche un QR code d'appairage ; seuls les numéros et orientations sont transmis ; validation possible depuis le téléphone) (stabilisation sur 3 lectures identiques parmi 5, validation en un geste ou automatique).
 - Vérification : élèves non lus, orientation incertaine, doublons (bloquent la validation), QR inconnus et reflets en miroir (ignorés), correction manuelle, absent.
 - Classement avec ex æquo, détail par question, masquage des prénoms, plein écran, export CSV (Excel), sauvegarde/restauration JSON.
 - Application installable (PWA) et utilisable hors ligne après la première visite.
@@ -24,7 +24,7 @@ Page web statique (GitHub Pages) : https://lesmaths1200.github.io/qcmqrcode/
 En local : `python3 -m http.server 8000` puis http://localhost:8000 (la caméra exige HTTPS ou localhost).
 
 ## Liaison PC ↔ téléphone
-Utilise PeerJS (WebRTC). Le service public de mise en relation `0.peerjs.com` ne sert qu'à établir la connexion (adresses réseau) ; les échanges passent ensuite directement entre les appareils. Pour s'en passer, héberger un `peer` serveur et enregistrer ses paramètres dans `localStorage["qcmqr-peer"]` (ex. `{"host":"…","port":443,"path":"/","secure":true}`). Peut être bloquée par certains réseaux d'établissement : le mode photo / direct sur un seul appareil reste disponible.
+Relais MQTT en WebSocket sécurisé (échec constaté du pair-à-pair WebRTC en 5G et sur Wi-Fi). Le PC essaie dans l'ordre `mqtt.eclipseprojects.io:443`, `broker.emqx.io:8084`, `broker.hivemq.com:8884`, puis le QR code d'appairage impose le même relais au téléphone. Seuls des numéros de pancartes, des angles et des commandes transitent, sous un identifiant de session aléatoire (~80 bits) ; ni photo, ni prénom. Pour un relais privé : `localStorage["qcmqr-relay"] = ["wss://mon-relais/mqtt"]`.
 
 ## Confidentialité
 Traitement 100 % local, aucune photo envoyée. Les QR ne contiennent qu'un numéro ; aucun prénom dans ce dépôt.
@@ -35,7 +35,7 @@ cd tests && npm install && npm test   # logique : scores, rangs, ex æquo, stabi
 ```
 
 ## Bibliothèques copiées dans `vendor/` (fonctionnement hors ligne)
-- PeerJS 1.5.5 (liaison PC ↔ téléphone, licence MIT)
+- MQTT.js 5.17 (liaison PC ↔ téléphone, licence MIT)
 - jsPDF (PDF des pancartes, licence MIT)
 - zxing-wasm 3.1.8 (lecture QR, licence MIT/Apache-2.0)
 - qrcode-generator (génération QR, licence MIT)

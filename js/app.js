@@ -3,7 +3,7 @@ import { LETTERS, parseNames, addStudents, interpretDetections, resolveStudent, 
 import * as db from "./store.js";
 import { readImageData, toWorkCanvas, drawOverlay, COLORS, LiveScanner } from "./scan.js";
 import { pancartesHTML, qrSvg } from "./pancarte.js";
-import { randomId, peerOptions, pairUrl, peerAvailable } from "./remote.js";
+import { randomToken, pairUrl, relayAvailable, openChannel } from "./remote.js";
 import { viewPhone } from "./phone.js";
 import { VERSION } from "./version.js";
 import { signsPDF, listPDF } from "./pdf.js";
@@ -37,7 +37,7 @@ let cleanup = null;
 async function route() {
   if (cleanup) { try { cleanup(); } catch (e) { /* ignore */ } cleanup = null; }
   document.body.dataset.print = "";
-  const [, view, id] = location.hash.split("/");
+  const [, view, id, extra] = location.hash.split("/");
   try {
     if (view === "classe") await viewClass(id);
     else if (view === "pancartes") await viewSigns(id);
@@ -45,7 +45,7 @@ async function route() {
     else if (view === "session") await viewSession(id);
     else if (view === "resultats") await viewResults(id);
     else if (view === "donnees") await viewData();
-    else if (view === "telephone") cleanup = viewPhone(id, $app, toast);
+    else if (view === "telephone") cleanup = viewPhone(id, extra, $app, toast);
     else await viewHome();
   } catch (e) {
     console.error(e);
@@ -233,11 +233,11 @@ async function viewSession(id) {
   if (quiz.answers.every((_, i) => quiz.validated[i])) S.q = quiz.answers.length - 1;
 
   const stopLive = () => { if (S.live) { S.live.stop(); S.live = null; } };
-  const closeRemote = () => { if (S.remote) { try { if (S.remote.conn) S.remote.conn.close(); S.remote.peer.destroy(); } catch (e) { /* ignore */ } S.remote = null; } };
+  const closeRemote = () => { if (S.remote) { try { clearInterval(S.remote.timer); S.remote.chan.close(); } catch (e) { /* ignore */ } S.remote = null; } };
   cleanup = () => { stopLive(); closeRemote(); };
 
   function loadQuestion(q) {
-    stopLive(); S.q = q; S.reads = new Map(); S.manual = {}; S.unknown = []; S.mirrored = []; S.mode = S.remote && S.remote.conn ? "remote" : "photo"; S.stab.reset(); S.lastCanvas = null; S.dirty = false;
+    stopLive(); S.q = q; S.reads = new Map(); S.manual = {}; S.unknown = []; S.mirrored = []; S.mode = S.remote && remoteAlive() ? "remote" : "photo"; S.stab.reset(); S.lastCanvas = null; S.dirty = false;
     const stored = quiz.responses[q];
     if (quiz.validated[q] && stored) {
       for (const s of cls.students) {
@@ -405,50 +405,58 @@ async function viewSession(id) {
     return stable;
   }
 
-  /* ---- téléphone (caméra déportée) ---- */
+  /* ---- téléphone (caméra déportée, relais MQTT) ---- */
+  const remoteAlive = () => !!(S.remote && S.remote.phone && performance.now() - S.remote.lastSeen < 6000);
   function paintRemote() {
     const box = document.getElementById("remotebox"); if (!box || !S.remote) return;
     const R = S.remote;
-    if (R.error) box.innerHTML = `<p class="ko">Liaison impossible (${esc(R.error)}). Le réseau bloque peut-être le pair-à-pair ou le service de mise en relation : utilisez la photo ou le direct sur cet appareil.</p>`;
-    else if (R.conn && R.conn.open) box.innerHTML = `<p class="ok">📱 Téléphone connecté${R.fps ? ` — ${R.fps} analyses/s` : ""}. Photographiez la classe avec le téléphone ; la validation peut se faire depuis le téléphone ou ici.</p><button id="unpair" class="small">Déconnecter le téléphone</button>`;
-    else if (!R.open) box.innerHTML = `<p class="muted">Connexion au service de mise en relation…</p>`;
-    else if (R.attempt) box.innerHTML = `<p class="warn">Un téléphone essaie de se connecter… (${esc(R.ice || "…")})</p><p class="muted">Si cela dure plus de 20 s, la liaison directe est bloquée par un des réseaux.</p>`;
-    else box.innerHTML = `<div class="pair"><div>${qrSvg(pairUrl(R.id), 200)}</div><div><p><b>Scannez ce QR code avec l'appareil photo de l'iPhone</b> et ouvrez le lien. Le téléphone devient la caméra de cet écran.</p><p class="muted">Lien à usage unique pour cette session. Seuls les numéros et orientations sont envoyés, ni photo ni prénom.</p></div></div>`;
+    if (R.error) box.innerHTML = `<p class="ko">Aucun relais joignable depuis cet ordinateur. Le réseau bloque peut-être les connexions WebSocket sécurisées : utilisez la photo ou le direct sur cet appareil.</p><button id="unpair" class="small">Fermer</button>`;
+    else if (remoteAlive()) box.innerHTML = `<p class="ok">📱 Téléphone connecté${R.fps ? ` — ${R.fps} analyses/s` : ""}. Photographiez la classe avec le téléphone ; la validation peut se faire depuis le téléphone ou ici.</p><button id="unpair" class="small">Déconnecter le téléphone</button>`;
+    else if (!R.open) box.innerHTML = `<p class="muted">Connexion au relais…</p>`;
+    else box.innerHTML = `<div class="pair"><div>${qrSvg(pairUrl(R.session, R.chan.brokerIdx ?? 0), 200)}</div><div><p><b>Scannez ce QR code avec l'appareil photo de l'iPhone</b> et ouvrez le lien. Le téléphone devient la caméra de cet écran.</p><p class="muted">Lien propre à cette session. Seuls les numéros et orientations transitent, ni photo ni prénom.</p></div></div>`;
     const u = document.getElementById("unpair"); if (u) u.onclick = () => { closeRemote(); S.mode = "photo"; render(); };
   }
   function startRemote() {
-    if (!peerAvailable()) return toast("Module de liaison indisponible.", true);
+    if (!relayAvailable()) return toast("Module de liaison indisponible.", true);
     stopLive(); S.mode = "remote"; S.stab.reset(); S.lastCanvas = null;
     render();
     if (S.remote) return;
-    const id = randomId();
-    const peer = new window.Peer(id, peerOptions());
-    const R = (S.remote = { peer, id, conn: null, open: false, fps: 0, error: null, lastInfo: 0, lastUi: 0 });
-    peer.on("open", () => { R.open = true; paintRemote(); });
-    peer.on("error", (e) => { R.error = e.type; paintRemote(); });
-    peer.on("connection", (conn) => {
-      if (R.conn && R.conn.open) { conn.on("open", () => { conn.send({ type: "busy" }); setTimeout(() => conn.close(), 300); }); return; }
-      R.conn = conn; R.attempt = true; R.ice = "démarrage"; paintRemote();
-      conn.on("iceStateChanged", (st) => { R.ice = st; paintRemote(); });
-      conn.on("open", () => { R.attempt = false; S.mode = "remote"; render(); sendInfo(true); toast("Téléphone connecté."); });
-      conn.on("data", onRemoteData);
-      conn.on("close", () => { if (S.remote === R) { R.conn = null; R.attempt = false; paintRemote(); toast("Téléphone déconnecté.", true); } });
+    const R = (S.remote = { session: randomToken(16), chan: null, open: false, phone: null, lastSeen: 0, fps: 0, error: false, lastInfo: 0, lastUi: 0, was: false, seen: new Set(), timer: null });
+    R.chan = openChannel({
+      role: "pc", session: R.session,
+      onStatus: (st) => { R.open = st.state === "connected"; if (st.state === "failed") R.error = true; paintRemote(); if (R.open) sendInfo(true); },
+      onMessage: onRemoteData,
     });
+    R.timer = setInterval(() => {
+      if (S.remote !== R) return;
+      sendInfo(true);
+      const alive = remoteAlive();
+      if (alive !== R.was) {
+        R.was = alive;
+        if (alive) { S.mode = "remote"; render(); toast("Téléphone connecté."); } else { paintRemote(); toast("Téléphone déconnecté.", true); }
+      }
+    }, 1000);
   }
   function sendInfo(force) {
-    const R = S.remote; if (!R || !R.conn || !R.conn.open) return;
+    const R = S.remote; if (!R || !R.open) return;
     const now = performance.now(); if (!force && now - R.lastInfo < 400) return; R.lastInfo = now;
     const fin = finals();
-    R.conn.send({ type: "info", q: S.q + 1, n: quiz.answers.length, total: fin.filter(({ f }) => f.status !== "absent").length,
+    R.chan.send({ type: "info", phone: R.phone, q: S.q + 1, n: quiz.answers.length, total: fin.filter(({ f }) => f.status !== "absent").length,
       stable: fin.filter(({ f }) => f.answer).length, missing: fin.filter(({ f }) => f.status === "not_detected").length, validated: !!quiz.validated[S.q] });
   }
   function onRemoteData(m) {
-    const R = S.remote; if (!R || !m) return;
-    if (m.type === "hello") sendInfo(true);
+    const R = S.remote; if (!R || !m || !m.c) return;
+    const now = performance.now();
+    // un seul téléphone : le premier (ou celui qui s'annonce explicitement par « hello ») ; un autre est ignoré tant que le premier est actif
+    if (R.phone && R.phone !== m.c) {
+      if (m.type === "hello" || now - R.lastSeen > 10000) R.phone = m.c; else return;
+    }
+    if (!R.phone) R.phone = m.c;
+    R.lastSeen = now;
+    if (m.type === "hello") { sendInfo(true); }
     else if (m.type === "frame" && S.mode === "remote" && Array.isArray(m.d)) {
       ingest(m.d.map(([text, orientation, mir]) => ({ text, orientation: +orientation, isMirrored: !!mir, position: null })));
       R.fps = m.fps || 0;
-      const now = performance.now();
       if (now - R.lastUi > 300) {
         R.lastUi = now; updateRows();
         const stable = finals().filter(({ f }) => f.answer).length;
@@ -457,10 +465,11 @@ async function viewSession(id) {
       sendInfo(false);
       if (S.auto) autoCheck();
     } else if (m.type === "validate") {
+      if (R.seen.has(m.id)) return; R.seen.add(m.id);
       const dups = unresolvedDuplicates(cls.students, S.reads, S.manual);
       const missing = finals().filter(({ f }) => f.status === "not_detected").length;
-      if (dups.length) R.conn.send({ type: "refused", why: "Doublon à résoudre sur l'ordinateur." });
-      else if (missing) R.conn.send({ type: "refused", why: `${missing} élève(s) non lus : marquez-les absents ou validez depuis l'ordinateur.` });
+      if (dups.length) R.chan.send({ type: "refused", to: m.c, why: "Doublon à résoudre sur l'ordinateur." }, 1);
+      else if (missing) R.chan.send({ type: "refused", to: m.c, why: `${missing} élève(s) non lus : marquez-les absents ou validez depuis l'ordinateur.` }, 1);
       else validate(true);
     }
   }
